@@ -76,9 +76,13 @@ def build_dump(db) -> tuple[bytes, int, int]:
     out.write("-- ALFAGR ERP — نسخة احتياطية للبيانات\n")
     out.write(f"-- تاريخ الإنشاء: {datetime.now().isoformat(timespec='seconds')}\n")
     out.write("-- الاستعادة: شغّل bootstrap (لإنشاء الجداول) ثم نفّذ هذا الملف.\n")
+    out.write("-- ملاحظة: جدول backup مستثنى، والمرفقات (file_blob) مشمولة بمحتواها.\n")
     out.write("BEGIN;\n")
     row_total = 0
     for t in ordered:
+        if t == "backup":       # لا نُخزّن النسخ داخل النسخ (تكبر أضعافاً)
+            out.write("\n-- backup: مستثنى من النسخة (النسخ لا تُنسخ داخل نفسها)\n")
+            continue
         cols = [c["column_name"] for c in db.execute(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema='public' AND table_name=%s ORDER BY ordinal_position", [t]).fetchall()]
