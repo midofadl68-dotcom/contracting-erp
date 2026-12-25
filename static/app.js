@@ -2114,6 +2114,8 @@ async function accountingClosing() {
    تشوينات الموقع (محضر تشوينات)
    ============================================================ */
 const storeState = {project: null, form: false, data: null};
+const qfmt = v => { const n = Number(v || 0); return fmt(n, Number.isInteger(n) ? 0 : 3); };
+const dmy = v => { const [y, m, d] = String(v || '').slice(0, 10).split('-'); return y ? `${+d}/${+m}/${y}` : '—'; };
 
 async function screenSiteStores() {
   const projs = await api('/api/lookups');
@@ -2146,9 +2148,9 @@ async function screenSiteStores() {
       <tbody>${(d.items || []).length ? d.items.map(r => `<tr>
         <td>${esc(r.name)}${r.item_code ? ` <span class="tag">${bdi(r.item_code)}</span>` : ''}</td>
         <td>${esc(r.uom || '—')}</td>
-        <td class="num">${bdi(fmt(r.received, 3))}</td>
-        <td class="num">${r.consumed ? bdi(fmt(r.consumed, 3)) : '—'}</td>
-        <td class="num"><b>${bdi(fmt(r.remaining, 3))}</b></td>
+        <td class="num">${bdi(qfmt(r.received))}</td>
+        <td class="num">${r.consumed ? bdi(qfmt(r.consumed)) : '—'}</td>
+        <td class="num"><b>${bdi(qfmt(r.remaining))}</b></td>
         <td class="num hide-sm">${bdi(fmt(r.avg_price))}</td>
         <td class="num">${bdi(fmt(r.value))}</td>
       </tr>`).join('') : `<tr><td colspan="7">${emptyState('لا توجد تشوينات لهذا المشروع', 'اضغط «محضر تشوين» لإضافة أول محضر')}</td></tr>`}</tbody>
@@ -2163,7 +2165,7 @@ async function screenSiteStores() {
         <td>${esc(x.recipient)}</td>
         <td class="hide-sm">${esc(x.entity || '—')}</td>
         <td class="hide-sm">${x.line_count}</td>
-        <td class="num">${bdi(fmt(x.total_qty, 3))}</td>
+        <td class="num">${bdi(qfmt(x.total_qty))}</td>
         <td class="num">${bdi(fmt(x.total_value))}</td>
         <td><button class="btn sm soft" data-print="${x.id}">طباعة</button></td>
       </tr>`).join('')}</tbody></table></div>`
@@ -2236,7 +2238,7 @@ async function printTashwin(id) {
     <td>${i + 1}</td>
     <td class="txt">${esc(l.item_name || l.description)}</td>
     <td>${esc(l.uom || '')}</td>
-    <td>${bdi(fmt(l.qty, 3))}</td>
+    <td>${bdi(qfmt(l.qty))}</td>
     <td class="txt">${esc(l.notes || '')}</td>
   </tr>`).join('');
   const host = document.createElement('div');
@@ -2248,11 +2250,11 @@ async function printTashwin(id) {
     </div>
     <hr class="ps-hr">
     <div class="ps-h1">محضر تشوينات</div>
-    <div class="ps-line">التاريخ: <b>${bdi(fmtDate(x.doc_date))}</b></div>
+    <div class="ps-line">التاريخ: <b>${bdi(dmy(x.doc_date))}</b></div>
     <div class="ps-line">اسم المستلم: <b>${esc(x.recipient)}</b></div>
     <div class="ps-line">الجهة المستلمه: <b>${esc(x.entity || x.project_name || '—')}</b></div>
     <div class="ps-body">نحيط علم سيادتكم بأنه تم تشوين الأصناف التالية والخاصة ${esc(x.entity || x.project_name || '')}
-      بتاريخ ${bdi(fmtDate(x.doc_date))} ومحتواها كالآتي:-</div>
+      بتاريخ ${bdi(dmy(x.doc_date))} ومحتواها كالآتي:-</div>
     <table class="ps-table">
       <thead><tr><th style="width:34px">م</th><th>البيان</th><th style="width:70px">الوحدة</th><th style="width:90px">الكمية</th><th style="width:130px">ملاحظات</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="5">لا توجد بنود</td></tr>'}</tbody>
