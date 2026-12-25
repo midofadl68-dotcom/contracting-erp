@@ -139,6 +139,7 @@ const NAV = [
   {hash: '#/accounting', key: 'accounting', label: 'المحاسبة', icon: ico.clock},
   {hash: '#/sales', key: 'sales', label: 'المبيعات', icon: ico.trend},
   {hash: '#/contracts', key: 'contracts', label: 'المقاولات', icon: ico.project},
+  {hash: '#/assistant', key: 'assistant', label: 'المساعد', icon: ico.doc},
   {hash: '#/reports', key: 'reports', label: 'التقارير', icon: ico.reports},
   {hash: '#/master/parties', key: 'master', label: 'البيانات الأساسية', icon: ico.master},
   {hash: '#/settings', key: 'settings', label: 'الإعدادات', icon: ico.settings}
@@ -193,6 +194,7 @@ function route() {
     if (a === 'accounting') return screenAccounting(b || 'journal');
     if (a === 'sales') return screenSales();
     if (a === 'contracts') return screenContracts(b || 'guarantees');
+    if (a === 'assistant') return screenAssistant();
     if (a === 'reports') return screenReports();
     if (a === 'users') return screenUsers();
     if (a === 'settings') return screenSettings();
@@ -2805,4 +2807,96 @@ function printImport(d) {
       <button class="btn ghost" onclick="this.closest('.print-sheet').remove()">إغلاق</button>
     </div>`;
   document.body.appendChild(host);
+}
+
+/* ============================================================
+   المساعد الذكي — قراءة فقط
+   ============================================================ */
+const asState = {checks: null, tool: null, thread: null, msgs: []};
+
+async function screenAssistant() {
+  const st = await api('/api/assistant/status');
+  shell('assistant', `<div class="title">المساعد <small>أسئلة على بياناتك — قراءة فقط</small></div>`,
+    `<div class="alert ${st.enabled ? 'info' : ''}" style="margin-bottom:10px">
+      ${st.enabled
+        ? `المساعد مفعّل (${esc(st.provider)}) — يقرأ بياناتك ويجيب بالعربي.`
+        : `المساعد لسه غير مفعّل: مفتاح الـAPI لم يُضبط على السيرفر. الشاشة و«فحص النظام» والأدوات شغالين من غير مفتاح، والنداء للموديل هيتفعّل أول ما المفتاح يوصل.`}
+      <br><span class="tag">${esc(st.note || '')}</span>
+    </div>
+    <div class="card pad" style="margin-bottom:10px">
+      <div class="section-title" style="margin-top:0">فحص النظام</div>
+      <div class="btn-row"><button class="btn" id="as-checks">تشغيل الفحص</button></div>
+      <div id="as-findings" style="margin-top:10px"></div>
+    </div>
+    <div class="card pad" style="margin-bottom:10px">
+      <div class="section-title" style="margin-top:0">أسئلة جاهزة (أدوات قراءة)</div>
+      <div class="btn-row">${(st.tools || []).map(t =>
+        `<button class="btn sm soft" data-tool="${t.name}">${esc(t.title)}</button>`).join('')}</div>
+      <div id="as-tool" style="margin-top:10px"></div>
+    </div>
+    <div class="card pad">
+      <div class="section-title" style="margin-top:0">محادثة</div>
+      <div id="as-msgs" style="display:grid;gap:8px;margin-bottom:10px">
+        ${asState.msgs.map(m => `<div style="padding:8px 10px;border-radius:10px;background:${m.role === 'user' ? 'var(--info-bg)' : 'var(--bg)'}">
+          <b>${m.role === 'user' ? 'أنت' : 'المساعد'}:</b> ${esc(m.body)}</div>`).join('')
+          || `<div class="tag">لا توجد رسائل بعد.</div>`}
+      </div>
+      <label class="field"><span>سؤالك</span>
+        <input id="as-q" placeholder="${st.enabled ? 'مثال: إيه أرصدة العملاء المتأخرة؟' : 'غير مفعّل حتى يصل مفتاح الـAPI'}" ${st.enabled ? '' : 'disabled'}></label>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn" id="as-send" ${st.enabled ? '' : 'disabled'}>إرسال</button>
+      </div>
+    </div>`);
+
+  $('#as-checks').onclick = async () => {
+    $('#as-findings').innerHTML = `<div class="skeleton"></div>`;
+    try {
+      const d = await api('/api/assistant/checks');
+      const rows = d.checks || [];
+      $('#as-findings').innerHTML = `
+        <div class="btn-row" style="margin-bottom:8px">
+          <span class="tag">فحوصات: ${rows.length}</span>
+          <span class="tag">فيها ملاحظات: <b>${d.findings}</b></span>
+          <span class="tag">خطيرة: <b>${d.high}</b></span>
+        </div>
+        ${rows.map(c => `<div class="card pad" style="margin-bottom:8px;border-inline-start:4px solid ${
+            c.count === 0 ? 'var(--ok)' : c.severity === 'high' ? 'var(--danger)' : c.severity === 'medium' ? 'var(--warn)' : 'var(--line)'}">
+          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+            <b>${esc(c.title)}</b>
+            <span class="tag">${c.count === 0 ? 'سليم' : c.count + ' حالة'}${c.amount != null ? ' — ' + fmt(c.amount) : ''}</span>
+          </div>
+          ${c.count ? `<div class="tag" style="margin-top:4px">${esc(c.hint || '')}</div>
+            <div class="table-wrap" style="margin-top:6px"><table class="data"><tbody>
+              ${c.items.map(it => `<tr>${Object.entries(it).map(([k, v]) =>
+                `<td>${v == null ? '—' : esc(typeof v === 'number' ? fmt(v) : v)}</td>`).join('')}</tr>`).join('')}
+            </tbody></table></div>` : ''}
+        </div>`).join('')}`;
+    } catch (e) { $('#as-findings').innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+  };
+
+  $$('[data-tool]').forEach(b => b.onclick = async () => {
+    const host = $('#as-tool');
+    host.innerHTML = `<div class="skeleton"></div>`;
+    try {
+      const d = await api('/api/assistant/tool/' + b.dataset.tool);
+      const rows = d.rows || [];
+      host.innerHTML = rows.length ? `<div class="table-wrap"><table class="data docs-table">
+        <thead><tr>${Object.keys(rows[0]).map(k => `<th>${esc(k)}</th>`).join('')}</tr></thead>
+        <tbody>${rows.map(r => `<tr>${Object.values(r).map(v =>
+          `<td class="num">${v == null ? '—' : esc(typeof v === 'number' ? fmt(v) : v)}</td>`).join('')}</tr>`).join('')}
+        </tbody></table></div>` : `<div class="tag">لا توجد بيانات.</div>`;
+    } catch (e) { host.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+  });
+
+  if ($('#as-send')) $('#as-send').onclick = async () => {
+    const q = $('#as-q').value.trim();
+    if (!q) return;
+    asState.msgs.push({role: 'user', body: q});
+    try {
+      await api('/api/assistant/ask', {method: 'POST', body: {question: q, thread_id: asState.thread}});
+    } catch (e) {
+      asState.msgs.push({role: 'assistant', body: e.message});
+    }
+    route();
+  };
 }
