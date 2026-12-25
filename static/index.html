@@ -23,18 +23,44 @@ nav button.on{background:#1d80aa;color:#fff;border-color:#1d80aa}
 #md-tabs button.on{background:#1d80aa;color:#fff;border-color:#1d80aa}
 label{display:block;margin:6px 0;font-size:14px;color:#555}
 form .row{display:flex;gap:8px}
+table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0}
+th,td{border:1px solid #8884;padding:6px;text-align:right}
+th{background:rgba(29,128,170,.13)}
+tfoot td{font-weight:bold}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+#filters{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+#filters select,#filters input{width:auto;flex:1;min-width:120px}
+#rp-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+#rp-tabs button{width:auto;padding:6px 12px;font-size:14px;background:transparent;color:inherit;border:1px solid #8886}
+#rp-tabs button.on{background:#1d80aa;color:#fff;border-color:#1d80aa}
+#doc-detail{border:1px solid #1d80aa;border-radius:8px;padding:10px;margin:8px 0}
 form .row button{margin-top:8px}
 </style></head><body>
 <header><img src="logo.png" alt="ALFAGR Medical"><h2>نظام المقاولات</h2></header><p id="msg" role="status"></p>
 <form id="login"><input name="u" placeholder="اسم المستخدم" autocomplete="username" required>
 <input name="p" type="password" placeholder="كلمة المرور" autocomplete="current-password" required><button>دخول</button></form>
 <div id="app" hidden>
-<nav id="tabs"><button data-tab="docs">المستندات</button><button data-tab="master" class="on">البيانات الأساسية</button></nav>
+<nav id="tabs"><button data-tab="docs">المستندات</button><button data-tab="master" class="on">البيانات الأساسية</button><button data-tab="reports">التقارير</button></nav>
 <section id="tab-docs" hidden>
 <div id="summary"></div>
 <button id="doc-new">+ مستند جديد</button>
 <form id="doc-form" hidden></form>
-<h3>المستندات</h3><div id="list"></div></section>
+<h3>المستندات</h3>
+<div id="filters">
+  <select id="flt-status"><option value="">كل الحالات</option><option value="draft">مسودة</option><option value="approved">معتمد</option><option value="posted">مرحّل</option></select>
+  <select id="flt-type"><option value="">كل الأنواع</option></select>
+  <input type="date" id="flt-from" title="من تاريخ">
+  <input type="date" id="flt-to" title="إلى تاريخ">
+</div>
+<div id="doc-detail" hidden></div>
+<div id="list"></div></section>
+<section id="tab-reports" hidden>
+<h3>التقارير</h3>
+<label>الفترة المالية<select id="rp-period"><option value="">— حسب التواريخ —</option></select></label>
+<div class="row"><label>من<input type="date" id="rp-from"></label><label>إلى<input type="date" id="rp-to"></label></div>
+<nav id="rp-tabs"><button data-rp="tb" class="on">ميزان المراجعة</button><button data-rp="is">قائمة الدخل</button><button data-rp="bs">الميزانية العمومية</button></nav>
+<div id="rp-out"></div>
+<button id="rp-csv" class="ghost">تصدير CSV</button></section>
 <section id="tab-master" hidden>
 <div id="md-tabs"></div>
 <button id="md-add" hidden>+ إضافة جديد</button>
@@ -182,9 +208,10 @@ let docType=null,docLines=1;
 const PARTY_LABEL={client:'عميل',supplier:'مورد',subcontractor:'مقاول باطن',bank:'بنك',employee:'موظف'};
 function tab(name){
   document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
-  $('#tab-docs').hidden=name!=='docs';$('#tab-master').hidden=name!=='master';
+  $('#tab-docs').hidden=name!=='docs';$('#tab-master').hidden=name!=='master';$('#tab-reports').hidden=name!=='reports';
 }
-$('#tabs').onclick=e=>{const t=e.target.dataset.tab;if(!t)return;tab(t);if(t==='master')run(mdLoad)();if(t==='docs')run(docLoad)()};
+$('#tabs').onclick=e=>{const t=e.target.dataset.tab;if(!t)return;tab(t);
+  if(t==='master')run(mdLoad)();if(t==='docs')run(docLoad)();if(t==='reports')run(rpLoad)()};
 
 function docLineRow(i){
   const m=DOC_META[docType]||{};
@@ -245,20 +272,55 @@ function docForm(){
   });
   $('#doc-form').scrollIntoView({behavior:'smooth',block:'nearest'});
 }
+let allDocs=[];
 async function docLoad(){
   const d=await api('/api/documents');
+  allDocs=d.documents||[];
   const sm=d.summary||{};
   $('#summary').innerHTML=`<article><b>ملخص سريع</b><div class="sub">المشروعات: ${sm.projects||0} • مستندات مستنية اعتماد: ${sm.pending||0} • إجمالي المستندات: ${sm.documents||0} • مرحّلة: ${sm.posted||0}</div></article>`;
-  const docs=d.documents||[];
-  $('#list').innerHTML=docs.length?docs.map(x=>`<article><b>${esc(DOC_LABEL[x.doc_type]||x.doc_type)} — ${bdi(x.doc_no)}</b>
+  const tf=$('#flt-type');
+  if(tf.options.length<=1){
+    const types=[...new Set(allDocs.map(x=>x.doc_type))].sort();
+    tf.innerHTML='<option value="">كل الأنواع</option>'+types.map(t=>`<option value="${t}">${esc(DOC_LABEL[t]||t)}</option>`).join('');
+  }
+  renderDocs();
+}
+function renderDocs(){
+  const st=$('#flt-status').value,ty=$('#flt-type').value,f=$('#flt-from').value,t=$('#flt-to').value;
+  const rows=allDocs.filter(x=>(!st||x.status===st)&&(!ty||x.doc_type===ty)&&(!f||x.doc_date>=f)&&(!t||x.doc_date<=t));
+  if(!allDocs.length){$('#list').innerHTML='<p>مفيش مستندات لسه — اضغط «+ مستند جديد».</p>';return}
+  $('#list').innerHTML=rows.length?rows.map(x=>`<article><b>${esc(DOC_LABEL[x.doc_type]||x.doc_type)} — ${bdi(x.doc_no)}</b>
     <div class="sub">${esc(x.project||'بدون مشروع')}${x.party?' • '+esc(x.party):''} • ${bdi(x.doc_date)} • ${esc(DOC_STATUS[x.status]||x.status)}${+x.total?' • القيمة: '+bdi(x.total):''}</div>
+    <button class="sm ghost" data-detail="${x.id}">تفاصيل</button>
     ${x.status==='draft'&&['finance_mgr','admin'].includes(role)?`<button class="sm" data-approve="${x.id}">اعتماد</button>`:''}
     ${x.status==='approved'&&['finance_mgr','accountant','admin'].includes(role)?`<button class="sm" data-post="${x.id}">ترحيل</button>`:''}
-    </article>`).join(''):'<p>مفيش مستندات لسه — اضغط «+ مستند جديد».</p>';
+    </article>`).join(''):'<p>مفيش مستندات مطابقة للفلتر — غيّر الحالة أو النوع أو التواريخ.</p>';
+}
+['flt-status','flt-type','flt-from','flt-to'].forEach(id=>$('#'+id).onchange=()=>renderDocs());
+
+async function docDetail(id){
+  const d=await api('/documents/'+id);
+  const x=d.document||{};
+  const lines=(d.lines||[]).map(l=>`<tr><td>${esc(l.item_code||l.account_code||'—')}${l.item_name?' — '+esc(l.item_name):''}</td>
+     <td class="num">${l.qty!=null?bdi(l.qty):''}</td><td class="num">${l.unit_price!=null?bdi(l.unit_price):''}</td>
+     <td class="num">${l.debit?bdi(l.debit):''}</td><td class="num">${l.credit?bdi(l.credit):''}</td></tr>`).join('');
+  const je=(d.journal||[]).map(e=>`<div class="sub">قيد #${e.id} — ${bdi(e.entry_date)} — ${esc(e.status)}${e.posted_by?' • رحّله: '+esc(e.posted_by):''}${e.posted_at?' • '+esc(String(e.posted_at).slice(0,16)):''}</div>`).join('');
+  const jl=(d.journal_lines||[]).map(l=>`<tr><td>${bdi(l.account_code)} — ${esc(l.account_name||'')}</td><td class="num">${bdi(l.debit)}</td><td class="num">${bdi(l.credit)}</td></tr>`).join('');
+  $('#doc-detail').innerHTML=`<h3>${esc(DOC_LABEL[x.doc_type]||x.doc_type)} — ${bdi(x.doc_no)}</h3>
+    <div class="sub">${esc(x.project_name||'بدون مشروع')}${x.party_name?' • '+esc(x.party_name):''} • ${bdi(x.doc_date)} • ${esc(DOC_STATUS[x.status]||x.status)}</div>
+    <div class="sub">أنشأه: ${esc(x.created_by_name||'—')}${x.approved_by?' • اعتمده: '+esc(x.approved_by):''}${x.posted_by?' • رحّله: '+esc(x.posted_by):''}</div>
+    <table><thead><tr><th>البند</th><th>الكمية</th><th>سعر الوحدة</th><th>مدين</th><th>دائن</th></tr></thead>
+      <tbody>${lines||'<tr><td colspan="5">لا توجد بنود</td></tr>'}</tbody></table>
+    ${je?'<h4>القيد المحاسبي</h4>'+je+(jl?`<table><thead><tr><th>الحساب</th><th>مدين</th><th>دائن</th></tr></thead><tbody>${jl}</tbody></table>`:''):'<div class="sub">لا يوجد قيد محاسبي بعد (المستند لم يُرحّل).</div>'}
+    <button class="sm ghost" id="doc-detail-close">إغلاق</button>`;
+  $('#doc-detail').hidden=false;
+  $('#doc-detail-close').onclick=()=>{$('#doc-detail').hidden=true};
+  $('#doc-detail').scrollIntoView({behavior:'smooth',block:'nearest'});
 }
 $('#doc-new').onclick=()=>{docType=null;docForm()};
 $('#list').onclick=run(async e=>{
-  const ap=e.target.dataset.approve,po=e.target.dataset.post;
+  const dt=e.target.dataset.detail,ap=e.target.dataset.approve,po=e.target.dataset.post;
+  if(dt){await docDetail(dt);return}
   if(ap){e.target.disabled=true;await api(`/documents/${ap}/approve`,null,'POST');await docLoad();note('تم الاعتماد',true)}
   if(po){e.target.disabled=true;await api(`/documents/${po}/post`,null,'POST');await docLoad();note('تم الترحيل',true)}
 });
@@ -266,6 +328,68 @@ async function load(){
   const l=await api('/api/lookups');role=l.role;look=l;canEdit=l.can_edit_master;show(true);
   tab('master');await mdLoad();await docLoad();
 }
+/* ===== التقارير ===== */
+let rpKind='tb',rpCsv=null;
+const fmt=v=>v==null||v===''?'':Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+function toCsv(rows){
+  return '\uFEFF'+rows.map(r=>r.map(c=>{const v=c==null?'':String(c);
+    return /[",\n;]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(',')).join('\n');
+}
+async function rpLoad(){
+  const periods=await api('/reports/periods');
+  const sel=$('#rp-period');
+  sel.innerHTML='<option value="">— حسب التواريخ —</option>'+periods.map(p=>`<option value="${p.id}">${p.start_date} → ${p.end_date}</option>`).join('');
+  const today=new Date().toLocaleDateString('en-CA');
+  const cur=periods.find(x=>x.start_date<=today&&x.end_date>=today)||periods[0];
+  if(cur)sel.value=String(cur.id);
+  await rpRun();
+}
+$('#rp-tabs').onclick=e=>{const k=e.target.dataset.rp;if(!k)return;
+  rpKind=k;document.querySelectorAll('#rp-tabs button').forEach(b=>b.classList.toggle('on',b.dataset.rp===k));run(rpRun)()};
+$('#rp-period').onchange=()=>run(rpRun)();
+$('#rp-from').onchange=()=>{$('#rp-period').value='';run(rpRun)()};
+$('#rp-to').onchange=()=>{$('#rp-period').value='';run(rpRun)()};
+async function rpRun(){
+  const pid=$('#rp-period').value,from=$('#rp-from').value,to=$('#rp-to').value;
+  const qs=pid?('period_id='+pid):(from&&to?('date_from='+from+'&date_to='+to):'');
+  if(rpKind==='tb'){
+    const r=await api('/reports/trial-balance'+(qs?'?'+qs:''));
+    const rows=r.rows||[];
+    rpCsv=[['كود الحساب','الحساب','رصيد افتتاحي مدين','رصيد افتتاحي دائن','حركة مدين','حركة دائن','ختامي مدين','ختامي دائن']];
+    $('#rp-out').innerHTML=`<div class="sub">الفترة: ${bdi(r.period.start_date)} → ${bdi(r.period.end_date)}</div>
+      <table><thead><tr><th>كود</th><th>الحساب</th><th>افتتاحي مدين</th><th>افتتاحي دائن</th><th>حركة مدين</th><th>حركة دائن</th><th>ختامي مدين</th><th>ختامي دائن</th></tr></thead><tbody>
+      ${rows.map(x=>`<tr><td>${bdi(x.account_code)}</td><td>${esc(x.account_name)}</td><td class="num">${fmt(x.opening_debit)}</td><td class="num">${fmt(x.opening_credit)}</td><td class="num">${fmt(x.period_debit)}</td><td class="num">${fmt(x.period_credit)}</td><td class="num">${fmt(x.closing_debit)}</td><td class="num">${fmt(x.closing_credit)}</td></tr>`).join('')||'<tr><td colspan="8">لا توجد حركة في الفترة</td></tr>'}
+      </tbody><tfoot><tr><td colspan="2">الإجمالي</td><td class="num"></td><td class="num"></td><td class="num">${fmt(r.totals.period_debit)}</td><td class="num">${fmt(r.totals.period_credit)}</td><td class="num">${fmt(r.totals.closing_debit)}</td><td class="num">${fmt(r.totals.closing_credit)}</td></tr></tfoot></table>`;
+    rows.forEach(x=>rpCsv.push([x.account_code,x.account_name,x.opening_debit,x.opening_credit,x.period_debit,x.period_credit,x.closing_debit,x.closing_credit]));
+    rpCsv.push(['','الإجمالي','','',r.totals.period_debit,r.totals.period_credit,r.totals.closing_debit,r.totals.closing_credit]);
+  } else if(rpKind==='is'){
+    const r=await api('/reports/income-statement'+(qs?'?'+qs:''));
+    const rows=r.lines||[];
+    rpCsv=[['البند','المبلغ']];
+    $('#rp-out').innerHTML=`<div class="sub">الفترة: ${bdi(r.period.start_date)} → ${bdi(r.period.end_date)}</div>
+      <table><thead><tr><th>البند</th><th>المبلغ</th></tr></thead><tbody>
+      ${rows.map(x=>`<tr${['gross','net'].includes(x.section)?' style="font-weight:bold"':''}><td>${esc(x.label)}</td><td class="num">${fmt(x.amount)}</td></tr>`).join('')||'<tr><td colspan="2">لا توجد بيانات</td></tr>'}
+      </tbody></table>`;
+    rows.forEach(x=>rpCsv.push([x.label,x.amount]));
+  } else {
+    const q=pid?('period_id='+pid):(to?('as_of='+to):'');
+    const r=await api('/reports/balance-sheet'+(q?'?'+q:''));
+    const rows=r.rows||[];
+    rpCsv=[['القسم','الكود','البند','المبلغ']];
+    $('#rp-out').innerHTML=`<div class="sub">كما في: ${bdi(r.as_of)}</div>
+      <table><thead><tr><th>البند</th><th>المبلغ</th></tr></thead><tbody>
+      ${rows.map(x=>`<tr${x.level===1?' style="font-weight:bold"':''}><td style="padding-right:${6+(x.level||1)*12}px">${esc(x.name)}</td><td class="num">${fmt(x.amount)}</td></tr>`).join('')||'<tr><td colspan="2">لا توجد بيانات</td></tr>'}
+      </tbody><tfoot><tr><td>الفرق (يجب أن يكون صفرًا)</td><td class="num">${fmt(r.totals.difference)}</td></tr></tfoot></table>`;
+    rows.forEach(x=>rpCsv.push([x.section,x.code,x.name,x.amount]));
+  }
+}
+$('#rp-csv').onclick=()=>{
+  if(!rpCsv){note('لا يوجد تقرير للتصدير',false);return}
+  const blob=new Blob([toCsv(rpCsv)],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download='report-'+rpKind+'-'+new Date().toISOString().slice(0,10)+'.csv';
+  document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(a.href);
+};
 $('#login').onsubmit=run(async e=>{const f=e.target;token=(await api('/login',{username:f.u.value,password:f.p.value})).token;sessionStorage.setItem('t',token);f.reset();await load()});
 $('#out').onclick=()=>show(false);
 if(token)run(load)(new Event('x'));

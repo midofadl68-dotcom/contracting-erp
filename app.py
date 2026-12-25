@@ -351,6 +351,36 @@ def pending(s=Session):
         "WHERE d.status='draft' AND (%s OR d.created_by=%s) ORDER BY d.id DESC LIMIT 100",
         [user["role"] == "finance_mgr", user["id"]]).fetchall()
 
+@app.get("/documents/{doc_id}")
+def document_detail(doc_id: int, s=Session):
+    """تفاصيل مستند: الرأس والبنود ومن أنشأه/اعتمده/رحّله والقيد المحاسبي الناتج."""
+    db, user = s
+    d = db.execute(
+        "SELECT d.*, p.name AS project_name, pt.name AS party_name, u.username AS created_by_name "
+        "FROM document d LEFT JOIN project p ON p.id=d.project_id "
+        "LEFT JOIN party pt ON pt.id=d.party_id LEFT JOIN app_user u ON u.id=d.created_by "
+        "WHERE d.id=%s", [doc_id]).fetchone()
+    if not d:
+        raise HTTPException(404, "المستند غير موجود")
+    if user["role"] not in ("admin", "finance_mgr") and d["created_by"] != user["id"]:
+        raise HTTPException(403, "غير مصرح بعرض هذا المستند")
+    lines = db.execute(
+        "SELECT l.id, l.item_code, i.name AS item_name, i.uom, l.qty, l.unit_price, "
+        "  (l.qty * l.unit_price) AS line_total, l.account_code, l.debit, l.credit "
+        "FROM document_line l LEFT JOIN item i ON i.code=l.item_code "
+        "WHERE l.document_id=%s ORDER BY l.id", [doc_id]).fetchall()
+    entries = db.execute(
+        "SELECT id, entry_date, status, created_by, posted_by, posted_at "
+        "FROM journal_entry WHERE document_id=%s ORDER BY id", [doc_id]).fetchall()
+    jlines = []
+    if entries:
+        jlines = db.execute(
+            "SELECT l.entry_id, l.account_code, a.name AS account_name, l.debit, l.credit "
+            "FROM journal_line l LEFT JOIN account a ON a.code=l.account_code "
+            "WHERE l.entry_id = ANY(%s) ORDER BY l.id",
+            [[e["id"] for e in entries]]).fetchall()
+    return {"document": d, "lines": lines, "journal": entries, "journal_lines": jlines}
+
 @app.get("/api/documents")
 def documents(s=Session):
     """قائمة المستندات (المسودات والمعتمدة والمرحّلة) + ملخص للشاشة الرئيسية."""
