@@ -307,11 +307,11 @@ function renderDocList() {
         ${pageRows.map(d => `
           <tr onclick="location.hash='#/documents/${d.id}'" style="cursor:pointer">
             <td>${esc(DOC_LABEL[d.doc_type] || d.doc_type)}</td>
-            <td>${bdi(d.doc_no)}</td>
+            <td>${bdi(d.doc_no)}<span class="chip-inline">${chip(d.status)}</span></td>
             <td class="hide-sm">${esc(d.project || '—')}</td>
             <td class="hide-sm">${bdi(fmtDate(d.doc_date))}</td>
             <td class="num">${+d.total ? bdi(fmt(d.total)) : '—'}</td>
-            <td>${chip(d.status)}</td>
+            <td class="hide-sm">${chip(d.status)}</td>
           </tr>`).join('')}
         </tbody>
       </table>

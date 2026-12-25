@@ -148,3 +148,13 @@ table.data td.num{font-variant-numeric:tabular-nums}
   .docs-table th,.docs-table td{padding:10px 6px;font-size:13px}
   .docs-table td .tag{white-space:nowrap}
 }
+
+/* الموبايل: شارة الحالة تظهر تحت رقم المستند بدل عمود مستقل */
+.chip-inline{display:none}
+@media(max-width:700px){
+  .docs-table{width:100%;table-layout:auto}
+  .docs-table .hide-sm{display:none}
+  .docs-table th,.docs-table td{padding:10px 8px;font-size:13px;white-space:normal}
+  .docs-table td .chip-inline{display:inline-block;margin-top:4px}
+  .docs-table th:last-child,.docs-table td:last-child{display:none}
+}
