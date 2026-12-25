@@ -705,6 +705,7 @@ function renderWizard() {
     $$('#wizard [data-f]').forEach(el => el.onchange = () => {
       const i = +el.dataset.i, f = el.dataset.f;
       W.lines[i][f] = el.value; saveDraft();
+      if (W.lines[i].boq_line_id) renderWizard();
     });
     $$('#wizard [data-del]').forEach(b => b.onclick = () => { W.lines.splice(+b.dataset.del, 1); renderWizard(); });
     if ($('#addline')) $('#addline').onclick = () => {
