@@ -558,4 +558,71 @@ BEGIN
   END IF;
 END $$;
 
+
+-- المشروعات التجريبية تُخفى بنفس آلية الإلغاء
+ALTER TABLE void_record DROP CONSTRAINT IF EXISTS void_record_kind_check;
+ALTER TABLE void_record ADD CONSTRAINT void_record_kind_check
+  CHECK (kind IN ('document', 'party', 'project'));
+
+-- ============================================================
+-- أوامر التغييرية وفروق الأسعار: ترحيل قيمة إضافية على العميل
+--   VARIATION  → إيراد أعمال إضافية 41102
+--   PRICE_DIFF → إيراد فروق أسعار  41103
+-- لا محتجزات تلقائية: الاستقطاعات تُؤخذ من سطور document_deduction إن وُجدت.
+-- ============================================================
+CREATE OR REPLACE FUNCTION post_variation(p_doc bigint) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE e bigint := open_entry(p_doc, ARRAY['VARIATION','PRICE_DIFF']);
+  d document; p project; gross numeric; rev_acct text; vat numeric := 0; ded numeric; r numeric;
+  dd record; total numeric;
+BEGIN
+  SELECT * INTO d FROM document WHERE id = p_doc;
+  SELECT * INTO p FROM project WHERE id = d.project_id;
+  SELECT round(sum(qty * unit_price) * d.fx_rate, 2) INTO gross
+    FROM document_line WHERE document_id = p_doc;
+  IF gross IS NULL OR gross = 0 THEN RAISE EXCEPTION 'لا توجد بنود بقيمة'; END IF;
+  rev_acct := CASE WHEN d.doc_type = 'PRICE_DIFF' THEN '41103' ELSE '41102' END;
+  SELECT coalesce(sum(cur_amount), 0) INTO ded FROM document_deduction WHERE document_id = p_doc;
+  IF coalesce(p.ipc_vat_mode, 'none') <> 'none' THEN
+    SELECT tc.rate INTO r FROM tax_code tc WHERE tc.code='VAT_OUT' AND tc.valid_from <= d.doc_date
+      ORDER BY tc.valid_from DESC LIMIT 1;
+    IF r IS NULL THEN RAISE EXCEPTION 'لا توجد نسبة ض.ق.م في tax_code'; END IF;
+    vat := round(gross * r, 2);
+  END IF;
+  total := gross + vat - ded + coalesce(d.rounding_diff, 0);
+  PERFORM add_line(e, '12201', total, 0, p.id, NULL, p.client_id);
+  FOR dd IN SELECT dt.account_code, dd2.cur_amount FROM document_deduction dd2
+              JOIN deduction_type dt ON dt.code = dd2.type_code
+             WHERE dd2.document_id = p_doc AND dd2.cur_amount <> 0 LOOP
+    PERFORM add_line(e, dd.account_code, dd.cur_amount, 0, p.id, NULL, p.client_id);
+  END LOOP;
+  IF coalesce(d.rounding_diff, 0) <> 0 THEN
+    PERFORM add_line(e, '61206', 0, d.rounding_diff, p.id, NULL, NULL);
+  END IF;
+  PERFORM add_line(e, rev_acct, 0, gross, p.id);
+  IF vat <> 0 THEN PERFORM add_line(e, '21301', 0, vat, p.id); END IF;
+  PERFORM close_entry(e, p_doc);
+END $$;
+
+-- ============================================================
+-- خطابات الضمان: حالة ورقم وتاريخ إصدار (الجدول كان بلا حالة)
+-- ============================================================
+ALTER TABLE guarantee ADD COLUMN IF NOT EXISTS letter_no text;
+ALTER TABLE guarantee ADD COLUMN IF NOT EXISTS issue_date date;
+ALTER TABLE guarantee ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active';
+ALTER TABLE guarantee ADD COLUMN IF NOT EXISTS notes text;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'guarantee_status_check') THEN
+    ALTER TABLE guarantee ADD CONSTRAINT guarantee_status_check
+      CHECK (status IN ('active', 'released', 'claimed', 'expired'));
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON guarantee TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE guarantee_id_seq TO erp_api';
+  END IF;
+END $$;
+
 COMMIT;

@@ -201,7 +201,8 @@ POSTERS = {"IPC": "post_ipc", "FINAL_IPC": "post_ipc", "ISSUE": "post_issue",
            "TASHWIN": "post_tashwin", "TASHWIN_REC": "post_tashwin",
            "MFG_CONVERT": "post_conversion", "GRN": "post_grn",
            "SUP_INV": "post_supplier_invoice",
-           "JV": "post_jv", "RECEIPT": "post_receipt", "PAYMENT": "post_payment"}
+           "JV": "post_jv", "RECEIPT": "post_receipt", "PAYMENT": "post_payment",
+           "VARIATION": "post_variation", "PRICE_DIFF": "post_variation"}
 
 @app.post("/documents/{doc_id}/post")
 def post_document(doc_id: int, s=Session):
@@ -335,7 +336,10 @@ def lookups(s=Session):
     db, user = s
     return {"role": user["role"],
             "can_edit_master": user["role"] in WRITE_ROLES,
-            "projects": db.execute("SELECT id, name, contract_status FROM project ORDER BY name").fetchall(),
+            "projects": db.execute(
+                "SELECT id, name, contract_status FROM project p WHERE NOT EXISTS "
+                "  (SELECT 1 FROM void_record v WHERE v.kind='project' AND v.ref_id=p.id) "
+                "ORDER BY name").fetchall(),
             "items": db.execute("SELECT code, name, uom FROM item ORDER BY name").fetchall(),
             "clients": db.execute("SELECT id, name FROM party WHERE kind='client' ORDER BY name").fetchall(),
             "warehouses": db.execute("SELECT id, name FROM warehouse ORDER BY name").fetchall(),
@@ -790,7 +794,9 @@ def ensure_client(db, client_id: int):
 @app.get("/projects")
 def list_projects(s=Session):
     db, _ = s
-    return db.execute(PROJECT_SELECT + " ORDER BY p.code").fetchall()
+    return db.execute(PROJECT_SELECT + " WHERE NOT EXISTS "
+                      "  (SELECT 1 FROM void_record v WHERE v.kind='project' AND v.ref_id=p.id) "
+                      "ORDER BY p.code").fetchall()
 
 @app.post("/projects", status_code=201)
 def create_project(body: ProjectIn, s=Session):

@@ -138,6 +138,7 @@ const NAV = [
   {hash: '#/treasury', key: 'treasury', label: 'الخزينة', icon: ico.trend},
   {hash: '#/accounting', key: 'accounting', label: 'المحاسبة', icon: ico.clock},
   {hash: '#/sales', key: 'sales', label: 'المبيعات', icon: ico.trend},
+  {hash: '#/contracts', key: 'contracts', label: 'المقاولات', icon: ico.project},
   {hash: '#/reports', key: 'reports', label: 'التقارير', icon: ico.reports},
   {hash: '#/master/parties', key: 'master', label: 'البيانات الأساسية', icon: ico.master},
   {hash: '#/settings', key: 'settings', label: 'الإعدادات', icon: ico.settings}
@@ -191,6 +192,7 @@ function route() {
     if (a === 'treasury') return screenTreasury(b || 'cashflow');
     if (a === 'accounting') return screenAccounting(b || 'journal');
     if (a === 'sales') return screenSales();
+    if (a === 'contracts') return screenContracts(b || 'guarantees');
     if (a === 'reports') return screenReports();
     if (a === 'users') return screenUsers();
     if (a === 'settings') return screenSettings();
@@ -2353,4 +2355,127 @@ async function customerStatement(partyId) {
       : emptyState('لا توجد حركات في الفترة', 'جرّب توسيع المدة')}
   </div>`;
   host.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+/* ============================================================
+   المقاولات: خطابات الضمان — التغييرية — فروق الأسعار
+   ============================================================ */
+const conState = {tab: 'guarantees', project: '', form: false};
+const CON_TABS = [['guarantees', 'خطابات الضمان'], ['variation', 'أوامر تغييرية'], ['price', 'فروق أسعار']];
+
+async function screenContracts(kind) {
+  const tab = CON_TABS.some(t => t[0] === kind) ? kind : 'guarantees';
+  shell('contracts', `<div class="title">المقاولات <small>الضمانات والتغييرية وفروق الأسعار</small></div>
+    <div class="btn-row">${CON_TABS.map(t =>
+      `<a class="btn sm ${tab === t[0] ? '' : 'soft'}" href="#/contracts/${t[0]}">${esc(t[1])}</a>`).join('')}</div>`,
+    `<div id="con-body"><div class="card pad"><div class="skeleton"></div></div></div>`);
+  if (tab === 'guarantees') return contractsGuarantees();
+  return contractsDocs(tab);
+}
+
+async function contractsGuarantees() {
+  const d = await api('/api/guarantees');
+  const t = d.totals || {};
+  const rows = d.guarantees || [];
+  $('#con-body').innerHTML = `
+    <div class="kpis">
+      ${kpi('خطابات سارية', String(t.active || 0), 'بمبلغ ' + fmt(t.active_amount), ico.doc)}
+      ${kpi('تنتهي خلال 60 يوم', String(t.expiring || 0), 'تحتاج تجديد أو إفراج', ico.clock, t.expiring ? 'warn' : '')}
+      ${kpi('غطاء نقدي', bdi(fmt(t.margin)), 'المحتجز لدى البنوك', ico.cash)}
+    </div>
+    <div class="btn-row" style="margin-bottom:10px">
+      <button class="btn sm ghost" id="g-new">${ico.plus} خطاب ضمان</button>
+    </div>
+    <div id="g-form"></div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>رقم الخطاب</th><th>المشروع</th><th class="hide-sm">البنك</th><th>النوع</th>
+        <th>المبلغ</th><th class="hide-sm">الغطاء</th><th>الانتهاء</th><th class="hide-sm">متبقي</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>${rows.map(g => `<tr>
+        <td>${bdi(g.letter_no || '—')}</td>
+        <td>${esc(g.project_name || '—')}</td>
+        <td class="hide-sm">${esc(g.bank_name || '—')}</td>
+        <td>${esc(d.kinds[g.kind] || g.kind)}</td>
+        <td class="num">${bdi(fmt(g.amount))}</td>
+        <td class="num hide-sm">${bdi(fmt(g.cash_margin))}</td>
+        <td>${bdi(fmtDate(g.expiry_date))}</td>
+        <td class="hide-sm">${g.days_left == null ? '—' : bdi(g.days_left)}</td>
+        <td><span class="chip ${g.status === 'active' ? 'approved' : g.status === 'expired' ? 'draft' : 'posted'}">${esc(d.statuses[g.status] || g.status)}</span></td>
+        <td>${g.status === 'active' ? `<button class="btn sm soft" data-rel="${g.id}">إفراج</button>` : ''}</td>
+      </tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد خطابات ضمان', 'أضف خطاباً جديداً من الزر أعلاه')}`;
+  $('#g-new').onclick = () => guaranteeForm(d);
+  $$('[data-rel]').forEach(b => b.onclick = async () => {
+    const g = rows.find(x => x.id === +b.dataset.rel);
+    try {
+      await api(`/api/guarantees/${g.id}`, {method: 'PUT', body: {
+        project_id: g.project_id, bank_id: g.bank_id, kind: g.kind, amount: g.amount,
+        cash_margin: g.cash_margin, expiry_date: fmtDate(g.expiry_date),
+        issue_date: g.issue_date ? fmtDate(g.issue_date) : null, letter_no: g.letter_no,
+        status: 'released', notes: g.notes}});
+      toast('تم الإفراج عن الخطاب'); route();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
+function guaranteeForm(d) {
+  const host = $('#g-form');
+  host.innerHTML = `<div class="card pad" style="margin-bottom:10px">
+    <div class="section-title" style="margin-top:0">خطاب ضمان جديد</div>
+    <div class="field-row">
+      <label class="field"><span>المشروع</span><select id="g-proj">${(d.projects || []).map(p =>
+        `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>البنك</span><select id="g-bank">${(d.banks || []).length
+        ? d.banks.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('')
+        : '<option value="">— أضف بنكاً من البيانات الأساسية —</option>'}</select></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>النوع</span><select id="g-kind">${Object.entries(d.kinds).map(([k, v]) =>
+        `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+      <label class="field"><span>رقم الخطاب</span><input id="g-no" placeholder="رقم خطاب البنك"></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>المبلغ</span><input id="g-amt" type="number" step="0.01" min="0" inputmode="decimal"></label>
+      <label class="field"><span>الغطاء النقدي</span><input id="g-margin" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0"></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>تاريخ الإصدار</span><input id="g-issue" type="date" value="${today()}"></label>
+      <label class="field"><span>تاريخ الانتهاء</span><input id="g-exp" type="date"></label>
+    </div>
+    <div class="btn-row"><button class="btn" id="g-save">حفظ</button>
+      <button class="btn ghost" id="g-cancel">إلغاء</button></div>
+  </div>`;
+  $('#g-cancel').onclick = () => { host.innerHTML = ''; };
+  $('#g-save').onclick = async () => {
+    const body = {
+      project_id: +$('#g-proj').value, bank_id: +$('#g-bank').value, kind: $('#g-kind').value,
+      amount: Number($('#g-amt').value || 0), cash_margin: Number($('#g-margin').value || 0),
+      expiry_date: $('#g-exp').value, issue_date: $('#g-issue').value || null,
+      letter_no: $('#g-no').value.trim() || null, status: 'active'
+    };
+    if (!body.bank_id) return toast('أضف بنكاً أولاً من البيانات الأساسية', 'err');
+    if (!(body.amount > 0)) return toast('المبلغ مطلوب', 'err');
+    if (!body.expiry_date) return toast('تاريخ الانتهاء مطلوب', 'err');
+    try { await api('/api/guarantees', {method: 'POST', body}); toast('تم حفظ الخطاب'); route(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+async function contractsDocs(tab) {
+  const type = tab === 'variation' ? 'VARIATION' : 'PRICE_DIFF';
+  const label = tab === 'variation' ? 'أمر تغييري' : 'فرق أسعار';
+  const d = await api(`/api/sales-invoices?date_from=${today().slice(0, 4)}-01-01&date_to=${today()}`);
+  const rows = (d.invoices || []).filter(x => x.doc_type === type);
+  $('#con-body').innerHTML = `
+    <div class="btn-row" style="margin-bottom:10px">
+      <a class="btn sm ghost" href="#/new/${type}">${ico.plus} ${label} جديد</a>
+    </div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>التاريخ</th><th>المستند</th><th class="hide-sm">المشروع</th><th>القيمة</th><th>الحالة</th></tr></thead>
+      <tbody>${rows.map(x => `<tr>
+        <td>${bdi(fmtDate(x.doc_date))}</td>
+        <td><a href="#/documents/${x.id}">${bdi(x.doc_no)}</a></td>
+        <td class="hide-sm">${esc(x.project_name || '—')}</td>
+        <td class="num">${bdi(fmt(x.gross))}</td>
+        <td>${chip(x.status)}</td></tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد ' + label + ' هذا العام', 'أنشئ واحدة من الزر أعلاه — تُضاف على إيراد العميل عند الترحيل')}`;
 }

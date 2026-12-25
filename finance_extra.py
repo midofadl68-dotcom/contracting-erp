@@ -596,7 +596,10 @@ def install(app):
                         "doc_count": len(row["docs"])})
         agg.sort(key=lambda r: r["name"] or "")
         return {"docs": docs, "items": agg,
-                "projects": db.execute("SELECT id, name FROM project ORDER BY name").fetchall(),
+                "projects": db.execute(
+                    "SELECT id, name FROM project p WHERE NOT EXISTS "
+                    "  (SELECT 1 FROM void_record v WHERE v.kind='project' AND v.ref_id=p.id) "
+                    "ORDER BY name").fetchall(),
                 "totals": {"docs": len(docs), "value": sum(r["value"] for r in agg),
                            "items": len(agg), "qty": sum(r["received"] for r in agg)}}
 
@@ -655,6 +658,7 @@ def install(app):
     class VoidIn(BaseModel):
         documents: list[int] = Field(default_factory=list)
         parties: list[int] = Field(default_factory=list)
+        projects: list[int] = Field(default_factory=list)
         reason: str = Field(default="بيانات اختبار", max_length=300)
         undo: bool = False
 
@@ -675,13 +679,96 @@ def install(app):
                 db.execute("INSERT INTO void_record(kind, ref_id, reason, created_by) "
                            "VALUES ('party', %s, %s, %s) ON CONFLICT DO NOTHING",
                            [pid, body.reason, who])
+            for pid in body.projects:
+                db.execute("INSERT INTO void_record(kind, ref_id, reason, created_by) "
+                           "VALUES ('project', %s, %s, %s) ON CONFLICT DO NOTHING",
+                           [pid, body.reason, who])
         else:
             for did in body.documents:
                 db.execute("DELETE FROM void_record WHERE kind='document' AND ref_id=%s", [did])
             for pid in body.parties:
                 db.execute("DELETE FROM void_record WHERE kind='party' AND ref_id=%s", [pid])
+            for pid in body.projects:
+                db.execute("DELETE FROM void_record WHERE kind='project' AND ref_id=%s", [pid])
         return {"ok": True, "documents": len(body.documents), "parties": len(body.parties),
+                "projects": len(body.projects),
                 "voided": flag}
+
+    # ================= خطابات الضمان =================
+    GUARANTEE_KIND = {"bid": "جدية عروض", "advance": "دفعة مقدمة",
+                      "performance": "حسن تنفيذ", "final": "ضمان نهائي"}
+    GUARANTEE_STATUS = {"active": "سارية", "released": "مُفرج عنها",
+                        "claimed": "مُصادرة", "expired": "منتهية"}
+
+    class GuaranteeIn(BaseModel):
+        project_id: int
+        bank_id: int
+        kind: Literal["bid", "advance", "performance", "final"]
+        amount: Decimal = Field(gt=0)
+        cash_margin: Decimal = Field(default=Decimal(0), ge=0)
+        expiry_date: date
+        issue_date: date | None = None
+        letter_no: str | None = Field(default=None, max_length=60)
+        status: Literal["active", "released", "claimed", "expired"] = "active"
+        notes: str | None = Field(default=None, max_length=400)
+
+    @app.get("/api/guarantees")
+    def guarantees(project_id: int | None = None, s=Session):
+        db, user = s
+        require_finance(user)
+        rows = db.execute(
+            "SELECT g.*, p.name AS project_name, b.name AS bank_name, "
+            "  (g.expiry_date - current_date) AS days_left "
+            "FROM guarantee g LEFT JOIN project p ON p.id=g.project_id "
+            "LEFT JOIN party b ON b.id=g.bank_id "
+            "WHERE (%s::int IS NULL OR g.project_id=%s::int) "
+            "ORDER BY g.expiry_date, g.id", [project_id, project_id]).fetchall()
+        active = [r for r in rows if r["status"] == "active"]
+        return {"guarantees": rows,
+                "totals": {"count": len(rows), "active": len(active),
+                           "amount": sum(float(r["amount"]) for r in rows),
+                           "active_amount": sum(float(r["amount"]) for r in active),
+                           "margin": sum(float(r["cash_margin"]) for r in active),
+                           "expiring": len([r for r in active if r["days_left"] is not None and 0 <= r["days_left"] <= 60])},
+                "kinds": GUARANTEE_KIND, "statuses": GUARANTEE_STATUS,
+                "banks": db.execute("SELECT id, name FROM party WHERE kind='bank' ORDER BY name").fetchall(),
+                "projects": db.execute(
+                    "SELECT id, name FROM project p WHERE NOT EXISTS "
+                    "  (SELECT 1 FROM void_record v WHERE v.kind='project' AND v.ref_id=p.id) "
+                    "ORDER BY name").fetchall()}
+
+    @app.post("/api/guarantees", status_code=201)
+    def create_guarantee(body: GuaranteeIn, s=Session):
+        db, user = s
+        require_finance(user)
+        row = db.execute(
+            "INSERT INTO guarantee(project_id, bank_id, kind, amount, cash_margin, expiry_date, "
+            "  issue_date, letter_no, status, notes) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            [body.project_id, body.bank_id, body.kind, body.amount, body.cash_margin,
+             body.expiry_date, body.issue_date, clean_text(body.letter_no), body.status,
+             clean_text(body.notes)]).fetchone()
+        return {"id": row["id"]}
+
+    @app.put("/api/guarantees/{gid}")
+    def update_guarantee(gid: int, body: GuaranteeIn, s=Session):
+        db, user = s
+        require_finance(user)
+        db.execute(
+            "UPDATE guarantee SET project_id=%s, bank_id=%s, kind=%s, amount=%s, cash_margin=%s, "
+            "  expiry_date=%s, issue_date=%s, letter_no=%s, status=%s, notes=%s WHERE id=%s",
+            [body.project_id, body.bank_id, body.kind, body.amount, body.cash_margin,
+             body.expiry_date, body.issue_date, clean_text(body.letter_no), body.status,
+             clean_text(body.notes), gid])
+        return {"ok": True}
+
+    @app.delete("/api/guarantees/{gid}")
+    def delete_guarantee(gid: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "حذف خطاب الضمان للمدير المالي أو مدير النظام")
+        db.execute("DELETE FROM guarantee WHERE id=%s", [gid])
+        return {"ok": True}
 
     # ================= المبيعات والعملاء =================
     @app.get("/api/customers")
