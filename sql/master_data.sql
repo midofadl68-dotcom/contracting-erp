@@ -28,4 +28,16 @@ BEGIN
   END IF;
 END $$;
 
+
+-- صلاحيات المدير على المستندات: كانت role_permission لا تحتوي أي صفوف لدور admin،
+-- فكان المدير يرى شاشة مستندات فارغة ولا يستطيع إنشاء أي مستند.
+-- الاعتماد يبقى مقيّدًا بمشغّل guard_perm (لا يعتمد المنشئ مستنده).
+INSERT INTO role_permission(role, doc_type, action)
+SELECT 'admin', d, a
+FROM unnest(string_to_array(
+       'IPC FINAL_IPC VARIATION PRICE_DIFF TASHWIN TASHWIN_REC SUP_INV JV RECEIPT PAYMENT '
+       'PR PO GRN ISSUE MFG_CONVERT MFG_RECEIPT CONTRACT',' ')) AS d,
+     unnest(ARRAY['create','approve','post']) AS a
+ON CONFLICT DO NOTHING;
+
 COMMIT;

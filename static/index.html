@@ -201,7 +201,7 @@ function docLineRow(i){
 }
 function docForm(){
   const types=(look.doc_types||[]).filter(t=>DOC_META[t]);
-  if(!types.length){note('دورك لا يملك صلاحية إنشاء مستندات',false);return}
+  if(!types.length){note('دورك لا يملك صلاحية إنشاء مستندات — المستندات تُنشأ بحساب المحاسب أو مهندس الموقع وتُعتمد من المدير المالي',false);return}
   if(!docType||!types.includes(docType))docType=types[0];
   docLines=docType==='JV'?2:1;
   const m=DOC_META[docType];
