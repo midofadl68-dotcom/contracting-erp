@@ -29,11 +29,12 @@ form .row button{margin-top:8px}
 <form id="login"><input name="u" placeholder="اسم المستخدم" autocomplete="username" required>
 <input name="p" type="password" placeholder="كلمة المرور" autocomplete="current-password" required><button>دخول</button></form>
 <div id="app" hidden>
-<nav id="tabs"><button data-tab="docs" class="on">المستندات</button><button data-tab="master">البيانات الأساسية</button></nav>
-<section id="tab-docs">
-<form id="pr" hidden><h3>طلب شراء للموقع</h3><select name="project" required></select><select name="item" required></select>
-<input name="qty" type="number" min="0.001" step="0.001" placeholder="الكمية" required><button>إرسال للاعتماد</button></form>
-<h3>في انتظار الاعتماد</h3><div id="list"></div></section>
+<nav id="tabs"><button data-tab="docs">المستندات</button><button data-tab="master" class="on">البيانات الأساسية</button></nav>
+<section id="tab-docs" hidden>
+<div id="summary"></div>
+<button id="doc-new">+ مستند جديد</button>
+<form id="doc-form" hidden></form>
+<h3>المستندات</h3><div id="list"></div></section>
 <section id="tab-master" hidden>
 <div id="md-tabs"></div>
 <button id="md-add" hidden>+ إضافة جديد</button>
@@ -165,26 +166,107 @@ $('#md-form').onsubmit=run(async e=>{
 });
 
 /* ===== المستندات ===== */
+const DOC_LABEL={IPC:'مستخلص',FINAL_IPC:'مستخلص ختامي',SUP_INV:'فاتورة مورد',RECEIPT:'سند قبض',
+  PAYMENT:'سند صرف',JV:'قيد يومية',PR:'طلب شراء',PO:'أمر شراء',GRN:'إذن استلام',TASHWIN:'تشوينات',ISSUE:'صرف مخزني'};
+const DOC_STATUS={draft:'مسودة',approved:'معتمد',posted:'مرحّل'};
+const DOC_META={
+  IPC:{project:1,lines:'items'},
+  FINAL_IPC:{project:1,lines:'items'},
+  SUP_INV:{project:1,party:'supplier',lines:'items'},
+  PR:{project:1,lines:'items'},
+  RECEIPT:{project:1,party:'client',cash:1,contra:'ar',amount:1},
+  PAYMENT:{project:1,party:'supplier',cash:1,contra:'ap',amount:1},
+  JV:{lines:'jv'}
+};
+let docType=null,docLines=1;
+const PARTY_LABEL={client:'عميل',supplier:'مورد',subcontractor:'مقاول باطن',bank:'بنك',employee:'موظف'};
 function tab(name){
   document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
   $('#tab-docs').hidden=name!=='docs';$('#tab-master').hidden=name!=='master';
 }
-$('#tabs').onclick=e=>{const t=e.target.dataset.tab;if(!t)return;tab(t);if(t==='master')run(mdLoad)()};
+$('#tabs').onclick=e=>{const t=e.target.dataset.tab;if(!t)return;tab(t);if(t==='master')run(mdLoad)();if(t==='docs')run(docLoad)()};
+
+function docLineRow(i){
+  const m=DOC_META[docType]||{};
+  if(m.lines==='jv'){
+    return `<div class="row" data-line="${i}">
+      <select name="acc${i}" required>${(look.accounts||[]).map(a=>`<option value="${esc(a.code)}">${esc(a.code)} — ${esc(a.name)}</option>`).join('')}</select>
+      <input name="dr${i}" type="number" step="0.01" min="0" placeholder="مدين">
+      <input name="cr${i}" type="number" step="0.01" min="0" placeholder="دائن"></div>`;
+  }
+  return `<div class="row" data-line="${i}">
+    <select name="item${i}" required>${(look.items||[]).map(it=>`<option value="${esc(it.code)}">${esc(it.name)} (${esc(it.uom)})</option>`).join('')}</select>
+    <input name="qty${i}" type="number" min="0.001" step="0.001" placeholder="الكمية" value="1" required>
+    <input name="price${i}" type="number" min="0" step="0.01" placeholder="سعر الوحدة" required></div>`;
+}
+function docForm(){
+  const types=(look.doc_types||[]).filter(t=>DOC_META[t]);
+  if(!types.length){note('دورك لا يملك صلاحية إنشاء مستندات',false);return}
+  if(!docType||!types.includes(docType))docType=types[0];
+  docLines=docType==='JV'?2:1;
+  const m=DOC_META[docType];
+  const projectSel=m.project?`<label>المشروع${docType==='IPC'||docType==='PR'?' *':''}<select name="project_id" ${docType==='IPC'||docType==='PR'?'required':''}>
+      <option value="">— بدون —</option>${(look.projects||[]).map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>`:'';
+  const partySel=m.party?`<label>${PARTY_LABEL[m.party]} *<select name="party_id" required><option value="">— اختر —</option>
+      ${(look.parties||[]).filter(p=>p.kind===m.party).map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>`:'';
+  const cashSel=m.cash?`<label>حساب النقدية/البنك *<select name="cash_account" required>
+      ${(look.cash_accounts||[]).map(a=>`<option value="${esc(a.code)}">${esc(a.code)} — ${esc(a.name)}</option>`).join('')}</select></label>`:'';
+  const contraPool=m.contra==='ar'?look.ar_accounts:(m.contra==='ap'?look.ap_accounts:null);
+  const contraSel=contraPool?`<label>الحساب المقابل *<select name="contra_account" required>
+      ${contraPool.map(a=>`<option value="${esc(a.code)}" ${a.code==='12201'||a.code==='21101'?'selected':''}>${esc(a.code)} — ${esc(a.name)}</option>`).join('')}</select></label>`:'';
+  const amount=m.amount?`<label>المبلغ *<input name="amount" type="number" min="0.01" step="0.01" required></label>`:'';
+  $('#doc-form').innerHTML=`<h3>مستند جديد</h3>
+    <label>النوع<select id="doc-type">${types.map(t=>`<option value="${t}" ${t===docType?'selected':''}>${DOC_LABEL[t]||t}</option>`).join('')}</select></label>
+    <label>التاريخ *<input name="doc_date" type="date" value="${new Date().toLocaleDateString('en-CA')}" required></label>
+    ${projectSel}${partySel}${cashSel}${contraSel}${amount}
+    <div id="doc-lines">${Array.from({length:docLines},(_,i)=>docLineRow(i)).join('')}</div>
+    <button type="button" class="ghost" id="doc-addline">+ بند</button>
+    <div class="row"><button type="submit">حفظ كمسودة</button><button type="button" class="ghost" id="doc-cancel">إلغاء</button></div>`;
+  $('#doc-form').hidden=false;
+  $('#doc-type').onchange=e=>{docType=e.target.value;docForm()};
+  $('#doc-addline').onclick=()=>{docLines++;$('#doc-lines').insertAdjacentHTML('beforeend',docLineRow(docLines-1))};
+  $('#doc-cancel').onclick=()=>{$('#doc-form').hidden=true};
+  $('#doc-form').onsubmit=run(async ev=>{
+    ev.preventDefault();
+    const f=ev.target,body={doc_type:docType,doc_no:docType+'-'+Date.now(),
+      doc_date:f.doc_date.value,lines:[]};
+    if(f.project_id&&f.project_id.value)body.project_id=+f.project_id.value;
+    if(f.party_id&&f.party_id.value)body.party_id=+f.party_id.value;
+    if(f.cash_account)body.cash_account=f.cash_account.value;
+    if(f.contra_account)body.contra_account=f.contra_account.value;
+    if(f.amount)body.lines.push({qty:1,unit_price:+f.amount.value});
+    else for(let i=0;i<docLines;i++){
+      const acc=f['acc'+i],item=f['item'+i];
+      if(acc&&acc.value)body.lines.push({account_code:acc.value,debit:+(f['dr'+i].value||0),credit:+(f['cr'+i].value||0)});
+      else if(item&&item.value)body.lines.push({item_code:item.value,qty:+(f['qty'+i].value||1),unit_price:+(f['price'+i].value||0),project_id:body.project_id});
+    }
+    await api('/documents',body);
+    $('#doc-form').hidden=true;await docLoad();note('تم حفظ المستند كمسودة',true);
+  });
+  $('#doc-form').scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+async function docLoad(){
+  const d=await api('/api/documents');
+  const sm=d.summary||{};
+  $('#summary').innerHTML=`<article><b>ملخص سريع</b><div class="sub">المشروعات: ${sm.projects||0} • مستندات مستنية اعتماد: ${sm.pending||0} • إجمالي المستندات: ${sm.documents||0} • مرحّلة: ${sm.posted||0}</div></article>`;
+  const docs=d.documents||[];
+  $('#list').innerHTML=docs.length?docs.map(x=>`<article><b>${esc(DOC_LABEL[x.doc_type]||x.doc_type)} — ${bdi(x.doc_no)}</b>
+    <div class="sub">${esc(x.project||'بدون مشروع')}${x.party?' • '+esc(x.party):''} • ${bdi(x.doc_date)} • ${esc(DOC_STATUS[x.status]||x.status)}${+x.total?' • القيمة: '+bdi(x.total):''}</div>
+    ${x.status==='draft'&&['finance_mgr','admin'].includes(role)?`<button class="sm" data-approve="${x.id}">اعتماد</button>`:''}
+    ${x.status==='approved'&&['finance_mgr','accountant','admin'].includes(role)?`<button class="sm" data-post="${x.id}">ترحيل</button>`:''}
+    </article>`).join(''):'<p>مفيش مستندات لسه — اضغط «+ مستند جديد».</p>';
+}
+$('#doc-new').onclick=()=>{docType=null;docForm()};
+$('#list').onclick=run(async e=>{
+  const ap=e.target.dataset.approve,po=e.target.dataset.post;
+  if(ap){e.target.disabled=true;await api(`/documents/${ap}/approve`,null,'POST');await docLoad();note('تم الاعتماد',true)}
+  if(po){e.target.disabled=true;await api(`/documents/${po}/post`,null,'POST');await docLoad();note('تم الترحيل',true)}
+});
 async function load(){
   const l=await api('/api/lookups');role=l.role;look=l;canEdit=l.can_edit_master;show(true);
-  $('#pr').hidden=role!=='site_eng';
-  $('[name=project]').innerHTML=l.projects.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  $('[name=item]').innerHTML=l.items.map(i=>`<option value="${esc(i.code)}">${esc(i.name)} (${esc(i.uom)})</option>`).join('');
-  await list();
-}
-async function list(){
-  const d=await api('/api/pending');
-  $('#list').innerHTML=d.map(x=>`<article><b>${esc(x.doc_type)} ${esc(x.doc_no)}</b><br>${esc(x.project)} — ${esc(x.doc_date)}<br>${esc(x.details)}${+x.total?'<br>القيمة: '+esc(x.total):''}${role==='finance_mgr'?`<button data-id="${x.id}">اعتماد</button>`:''}</article>`).join('')||'<p>لا توجد مستندات</p>';
+  tab('master');await mdLoad();await docLoad();
 }
 $('#login').onsubmit=run(async e=>{const f=e.target;token=(await api('/login',{username:f.u.value,password:f.p.value})).token;sessionStorage.setItem('t',token);f.reset();await load()});
-$('#pr').onsubmit=run(async e=>{const f=e.target,p=+f.project.value,b=f.querySelector('button');b.disabled=true;
-  try{await api('/documents',{doc_type:'PR',doc_no:'PR-'+Date.now(),doc_date:new Date().toLocaleDateString('en-CA'),project_id:p,lines:[{item_code:f.item.value,qty:f.qty.value,unit_price:0,project_id:p}]});f.qty.value='';await list();note('تم إرسال الطلب',true)}finally{b.disabled=false}});
-$('#list').onclick=run(async e=>{const id=e.target.dataset.id;if(id){e.target.disabled=true;await api(`/documents/${id}/approve`,null,'POST');await list()}});
 $('#out').onclick=()=>show(false);
 if(token)run(load)(new Event('x'));
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');

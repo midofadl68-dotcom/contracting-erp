@@ -324,7 +324,19 @@ def lookups(s=Session):
             "inventory_accounts": db.execute(
                 "SELECT code, name FROM account WHERE is_postable AND code LIKE '123%' ORDER BY code").fetchall(),
             "item_categories": [row["category"] for row in db.execute(
-                "SELECT DISTINCT category FROM item WHERE category IS NOT NULL ORDER BY category").fetchall()]}
+                "SELECT DISTINCT category FROM item WHERE category IS NOT NULL ORDER BY category").fetchall()],
+            "parties": db.execute("SELECT id, kind, name FROM party ORDER BY kind, name").fetchall(),
+            "cash_accounts": db.execute(
+                "SELECT code, name FROM account WHERE is_postable AND code LIKE '121%' ORDER BY code").fetchall(),
+            "ar_accounts": db.execute(
+                "SELECT code, name FROM account WHERE is_postable AND code LIKE '122%' ORDER BY code").fetchall(),
+            "ap_accounts": db.execute(
+                "SELECT code, name FROM account WHERE is_postable AND code LIKE '211%' ORDER BY code").fetchall(),
+            "accounts": db.execute(
+                "SELECT code, name FROM account WHERE is_postable ORDER BY code").fetchall(),
+            "doc_types": [row["doc_type"] for row in db.execute(
+                "SELECT DISTINCT doc_type FROM role_permission WHERE role=%s AND action='create' "
+                "ORDER BY doc_type", [user["role"]]).fetchall()]}
 
 @app.get("/api/pending")
 def pending(s=Session):
@@ -338,6 +350,27 @@ def pending(s=Session):
         "FROM document d LEFT JOIN project p ON p.id=d.project_id "
         "WHERE d.status='draft' AND (%s OR d.created_by=%s) ORDER BY d.id DESC LIMIT 100",
         [user["role"] == "finance_mgr", user["id"]]).fetchall()
+
+@app.get("/api/documents")
+def documents(s=Session):
+    """قائمة المستندات (المسودات والمعتمدة والمرحّلة) + ملخص للشاشة الرئيسية."""
+    db, user = s
+    sees_all = user["role"] in ("admin", "finance_mgr")
+    rows = db.execute(
+        "SELECT d.id, d.doc_type, d.doc_no, d.doc_date, d.status, "
+        "  p.name AS project, pt.name AS party, "
+        "  (SELECT coalesce(sum(qty*unit_price),0) FROM document_line WHERE document_id=d.id) AS total, "
+        "  u.username AS created_by "
+        "FROM document d LEFT JOIN project p ON p.id=d.project_id "
+        "LEFT JOIN party pt ON pt.id=d.party_id LEFT JOIN app_user u ON u.id=d.created_by "
+        "WHERE (%s OR d.created_by=%s) ORDER BY d.id DESC LIMIT 100",
+        [sees_all, user["id"]]).fetchall()
+    summary = db.execute(
+        "SELECT (SELECT count(*) FROM project) AS projects, "
+        "  (SELECT count(*) FROM document WHERE status='draft') AS pending, "
+        "  (SELECT count(*) FROM document) AS documents, "
+        "  (SELECT count(*) FROM document WHERE status='posted') AS posted").fetchone()
+    return {"documents": rows, "summary": summary}
 
 # ===== البيانات الأساسية: عملاء وموردون، مشروعات، أصناف، مخازن =====
 # القراءة متاحة لكل مستخدم مسجّل، والكتابة لأدوار محددة (MASTER_DATA_ROLES، افتراضيًا المدير والمدير المالي).
