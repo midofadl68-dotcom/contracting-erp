@@ -457,6 +457,7 @@ function newWizard(type) {
     lines: [{item_code: '', qty: 1, unit_price: ''}],
     ts: Date.now()
   };
+  if (w.type) w.step = 2;
   const raw = sessionStorage.getItem('alfagr-src');
   if (raw && type) {
     try {

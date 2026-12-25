@@ -399,8 +399,8 @@ def stock_balances(q: str = "", warehouse_id: int | None = None, s=Session):
         "  b.qty, b.value "
         "FROM stock_balance b LEFT JOIN item i ON i.code=b.item_code "
         "LEFT JOIN warehouse w ON w.id=b.warehouse_id "
-        "WHERE (%s='' OR i.name ILIKE %s OR b.item_code ILIKE %s) "
-        "  AND (%s IS NULL OR b.warehouse_id=%s) "
+        "WHERE (%s::text='' OR i.name ILIKE %s::text OR b.item_code ILIKE %s::text) "
+        "  AND (%s::int IS NULL OR b.warehouse_id=%s::int) "
         "ORDER BY i.name, w.name LIMIT 1000",
         [q, f"%{q}%", f"%{q}%", warehouse_id, warehouse_id]).fetchall()
     wh = db.execute("SELECT id, name FROM warehouse ORDER BY name").fetchall()
@@ -420,9 +420,9 @@ def stock_movements(item_code: str = "", warehouse_id: int | None = None,
         "LEFT JOIN item i ON i.code=l.item_code LEFT JOIN warehouse w ON w.id=l.warehouse_id "
         "LEFT JOIN project p ON p.id=d.project_id "
         "WHERE d.status='posted' AND d.doc_type IN ('GRN','ISSUE') "
-        "  AND (%s='' OR l.item_code=%s) AND (%s IS NULL OR l.warehouse_id=%s) "
-        "  AND (%s IS NULL OR d.project_id=%s) "
-        "ORDER BY d.doc_date DESC, d.id DESC LIMIT %s",
+        "  AND (%s::text='' OR l.item_code=%s::text) AND (%s::int IS NULL OR l.warehouse_id=%s::int) "
+        "  AND (%s::int IS NULL OR d.project_id=%s::int) "
+        "ORDER BY d.doc_date DESC, d.id DESC LIMIT %s::int",
         [item_code, item_code, warehouse_id, warehouse_id, project_id, project_id, limit]).fetchall()
     items = db.execute("SELECT code, name, uom FROM item ORDER BY name").fetchall()
     wh = db.execute("SELECT id, name FROM warehouse ORDER BY name").fetchall()
