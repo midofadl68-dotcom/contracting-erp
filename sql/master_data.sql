@@ -166,3 +166,81 @@ ON CONFLICT DO NOTHING;
 INSERT INTO account(code, name, parent_code) VALUES ('61206','فروق تقريب','612')
 ON CONFLICT (code) DO NOTHING;
 COMMIT;
+
+-- ============================================================
+-- تصحيح تصنيف حسابات استقطاعات المستخلصات: أصول (مدينة) لا التزامات
+-- ============================================================
+BEGIN;
+
+INSERT INTO account(code, name, parent_code) VALUES
+  ('127','مستحقات واستقطاعات لدى العملاء','12'),
+  ('12701','خصم وإضافة لدى العملاء','127'),
+  ('12702','تأمين محجوز لدى العملاء','127'),
+  ('12703','تأمين جدية أعمال لدى العملاء','127'),
+  ('12704','تأمينات اجتماعية لدى العملاء','127'),
+  ('12705','اتحاد مقاولي التشييد والبناء','127'),
+  ('12706','اشتراكات عمالة','127'),
+  ('12707','دمغات نقابة مهندسين','127'),
+  ('41109','خصومات موقع (خصم على الإيراد)','411'),
+  ('61207','رسوم ومصاريف إدارية','612')
+ON CONFLICT (code) DO NOTHING;
+
+UPDATE account SET is_postable = false WHERE code = '127';
+
+-- إعادة توجيه أنواع الاستقطاعات للحسابات المدينة الصحيحة
+UPDATE deduction_type SET account_code = '12701' WHERE code = 'DP_TAX';
+UPDATE deduction_type SET account_code = '12202' WHERE code = 'RETENTION';
+UPDATE deduction_type SET account_code = '12703' WHERE code = 'BID_BOND';
+UPDATE deduction_type SET account_code = '12704' WHERE code = 'SOCIAL_INS';
+UPDATE deduction_type SET account_code = '12705' WHERE code = 'UNION';
+UPDATE deduction_type SET account_code = '12706' WHERE code = 'LABOR';
+UPDATE deduction_type SET account_code = '12707' WHERE code = 'ENG_STAMP';
+UPDATE deduction_type SET account_code = '41109' WHERE code = 'SITE_DISC';
+UPDATE deduction_type SET account_code = '61207' WHERE code = 'FEES';
+
+-- حذف المجموعة القديمة (بلا أي قيود مرحّلة)
+DELETE FROM account WHERE code IN ('21501','21502','21503','21504','21505','21506','21507','21508','21509','215');
+DELETE FROM account WHERE code = '61205' AND name = 'فروق تقريب';
+
+-- فرق التقريب وملاحظات المستند
+ALTER TABLE document ADD COLUMN IF NOT EXISTS rounding_diff numeric(18,2) NOT NULL DEFAULT 0;
+ALTER TABLE document ADD COLUMN IF NOT EXISTS notes text;
+
+CREATE OR REPLACE FUNCTION post_ipc(p_doc bigint) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE e bigint := open_entry(p_doc, ARRAY['IPC','FINAL_IPC']); d document; p project;
+  gross numeric; vat numeric; ret numeric; ded numeric; r numeric; dd record;
+BEGIN
+  SELECT * INTO d FROM document WHERE id=p_doc;
+  SELECT * INTO p FROM project WHERE id=d.project_id;
+  IF p.vat_regime IS DISTINCT FROM 'standard_14' THEN RAISE EXCEPTION 'النظام الضريبي غير مدعوم بعد'; END IF;
+  SELECT rate INTO r FROM tax_code WHERE code='VAT_OUT' AND valid_from<=d.doc_date
+    ORDER BY valid_from DESC LIMIT 1;
+  SELECT round(sum(qty*unit_price)*d.fx_rate,2) INTO gross FROM document_line WHERE document_id=p_doc;
+  IF r IS NULL OR gross IS NULL THEN RAISE EXCEPTION 'لا توجد بنود أو نسبة ضريبة'; END IF;
+  vat := round(gross*r,2);
+
+  IF NOT EXISTS (SELECT 1 FROM document_deduction WHERE document_id=p_doc) THEN
+    ret := round(gross*p.retention_pct/100,2);
+    PERFORM add_line(e,'12201',gross+vat-ret,0,p.id,NULL,p.client_id);
+    PERFORM add_line(e,'12202',ret,0,p.id,NULL,p.client_id);
+  ELSE
+    SELECT coalesce(sum(cur_amount),0) INTO ded FROM document_deduction WHERE document_id=p_doc;
+    PERFORM add_line(e,'12201',gross+vat-ded,0,p.id,NULL,p.client_id);
+    FOR dd IN SELECT dt.account_code, dd2.cur_amount
+              FROM document_deduction dd2 JOIN deduction_type dt ON dt.code=dd2.type_code
+              WHERE dd2.document_id=p_doc AND dd2.cur_amount <> 0 LOOP
+      PERFORM add_line(e, dd.account_code, dd.cur_amount, 0, p.id, NULL, p.client_id);
+    END LOOP;
+  END IF;
+
+  IF coalesce(d.rounding_diff,0) <> 0 THEN
+    PERFORM add_line(e,'12201',d.rounding_diff,0,p.id,NULL,p.client_id);
+    PERFORM add_line(e,'61206',0,d.rounding_diff,p.id,NULL,NULL);
+  END IF;
+
+  PERFORM add_line(e,'41101',0,gross,p.id);
+  PERFORM add_line(e,'21301',0,vat,p.id);
+  PERFORM close_entry(e,p_doc);
+END $$;
+
+COMMIT;

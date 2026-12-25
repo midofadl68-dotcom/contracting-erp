@@ -456,6 +456,37 @@ def accounts_tree(s=Session):
         "SELECT code, name, parent_code, is_postable, require_project FROM account ORDER BY code").fetchall()
     return {"accounts": rows}
 
+class DocAdjust(BaseModel):
+    rounding_diff: Decimal | None = None
+    notes: str | None = Field(default=None, max_length=1000)
+
+@app.put("/documents/{doc_id}/adjust")
+def adjust_document(doc_id: int, a: DocAdjust, s=Session):
+    """ضبط فرق التقريب وملاحظات المستند — للمسودات فقط."""
+    db, user = s
+    if user["role"] not in ("admin", "finance_mgr", "accountant"):
+        raise HTTPException(403, "غير مصرح بتعديل المستند")
+    row = db.execute("SELECT status FROM document WHERE id=%s", [doc_id]).fetchone()
+    if not row:
+        raise HTTPException(404, "المستند غير موجود")
+    if row["status"] != "draft":
+        raise HTTPException(409, "لا يمكن التعديل بعد الاعتماد")
+    if a.rounding_diff is not None:
+        db.execute("UPDATE document SET rounding_diff=%s WHERE id=%s", [a.rounding_diff, doc_id])
+    if a.notes is not None:
+        db.execute("UPDATE document SET notes=%s WHERE id=%s", [a.notes, doc_id])
+    return {"ok": True}
+
+@app.get("/api/contract-checklist")
+def contract_checklist(project_id: int | None = None, s=Session):
+    """بنود مراجعة العقد وحالة كل بند لمشروع معيّن."""
+    db, _ = s
+    rows = db.execute(
+        "SELECT c.code, c.dept, c.title, r.result, r.risk, r.notes, r.reviewed_by "
+        "FROM contract_checklist c LEFT JOIN contract_review r "
+        "  ON r.item_code=c.code AND r.project_id=%s ORDER BY c.code", [project_id]).fetchall()
+    return {"checklist": rows}
+
 @app.get("/api/deduction-types")
 def deduction_types(s=Session):
     """أنواع استقطاعات المستخلصات: النسبة/المبلغ والحساب المدين."""
