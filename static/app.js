@@ -301,15 +301,15 @@ function renderDocList() {
   }
   $('#doclist').innerHTML = `
     <div class="card table-wrap">
-      <table class="data">
-        <thead><tr><th>النوع</th><th>الرقم</th><th>المشروع</th><th>التاريخ</th><th>القيمة</th><th>الحالة</th></tr></thead>
+      <table class="data docs-table">
+        <thead><tr><th>النوع</th><th>الرقم</th><th class="hide-sm">المشروع</th><th class="hide-sm">التاريخ</th><th>القيمة</th><th>الحالة</th></tr></thead>
         <tbody>
         ${pageRows.map(d => `
           <tr onclick="location.hash='#/documents/${d.id}'" style="cursor:pointer">
             <td>${esc(DOC_LABEL[d.doc_type] || d.doc_type)}</td>
             <td>${bdi(d.doc_no)}</td>
-            <td>${esc(d.project || '—')}</td>
-            <td>${bdi(fmtDate(d.doc_date))}</td>
+            <td class="hide-sm">${esc(d.project || '—')}</td>
+            <td class="hide-sm">${bdi(fmtDate(d.doc_date))}</td>
             <td class="num">${+d.total ? bdi(fmt(d.total)) : '—'}</td>
             <td>${chip(d.status)}</td>
           </tr>`).join('')}

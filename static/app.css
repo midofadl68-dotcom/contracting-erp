@@ -141,3 +141,10 @@ table.data td.num{font-variant-numeric:tabular-nums}
 .toast.err{background:var(--danger)}
 .toast.ok{background:#0f7a4a}
 @media(min-width:720px){.toast{bottom:24px;inset-inline-start:auto;inset-inline-end:24px;margin:0}}
+
+/* الموبايل: إخفاء عمودي المشروع والتاريخ في جدول المستندات لتقليل السحب الأفقي */
+@media(max-width:700px){
+  .docs-table .hide-sm{display:none}
+  .docs-table th,.docs-table td{padding:10px 6px;font-size:13px}
+  .docs-table td .tag{white-space:nowrap}
+}
