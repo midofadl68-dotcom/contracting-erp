@@ -541,4 +541,21 @@ ALTER TABLE party    ADD COLUMN IF NOT EXISTS is_void boolean NOT NULL DEFAULT f
 CREATE INDEX IF NOT EXISTS document_void_idx ON document(is_void);
 CREATE INDEX IF NOT EXISTS party_void_idx ON party(is_void);
 
+
+-- سجل الإلغاء: المستندات المرحّلة لا تُعدّل (قاعدة الحماية)، فالوسم في جدول مستقل
+CREATE TABLE IF NOT EXISTS void_record (
+  kind       text NOT NULL CHECK (kind IN ('document', 'party')),
+  ref_id     bigint NOT NULL,
+  reason     text,
+  created_by text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (kind, ref_id)
+);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON void_record TO erp_api';
+  END IF;
+END $$;
+
 COMMIT;

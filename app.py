@@ -694,7 +694,9 @@ def documents(s=Session):
         "  u.username AS created_by "
         "FROM document d LEFT JOIN project p ON p.id=d.project_id "
         "LEFT JOIN party pt ON pt.id=d.party_id LEFT JOIN app_user u ON u.id=d.created_by "
-        "WHERE (%s OR d.created_by=%s) AND NOT d.is_void ORDER BY d.id DESC LIMIT 100",
+        "WHERE (%s OR d.created_by=%s) AND NOT EXISTS "
+        "  (SELECT 1 FROM void_record v WHERE v.kind='document' AND v.ref_id=d.id) "
+        "ORDER BY d.id DESC LIMIT 100",
         [sees_all, user["id"]]).fetchall()
     summary = db.execute(
         "SELECT (SELECT count(*) FROM project) AS projects, "
