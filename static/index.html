@@ -356,7 +356,7 @@ async function rpRun(){
     const r=await api('/reports/trial-balance'+(qs?'?'+qs:''));
     const rows=r.rows||[];
     rpCsv=[['كود الحساب','الحساب','رصيد افتتاحي مدين','رصيد افتتاحي دائن','حركة مدين','حركة دائن','ختامي مدين','ختامي دائن']];
-    $('#rp-out').innerHTML=`<div class="sub">الفترة: ${bdi(r.period.start_date)} → ${bdi(r.period.end_date)}</div>
+    $('#rp-out').innerHTML=`<div class="sub">الفترة: من ${bdi(r.period.start_date)} إلى ${bdi(r.period.end_date)}</div>
       <table><thead><tr><th>كود</th><th>الحساب</th><th>افتتاحي مدين</th><th>افتتاحي دائن</th><th>حركة مدين</th><th>حركة دائن</th><th>ختامي مدين</th><th>ختامي دائن</th></tr></thead><tbody>
       ${rows.map(x=>`<tr><td>${bdi(x.account_code)}</td><td>${esc(x.account_name)}</td><td class="num">${fmt(x.opening_debit)}</td><td class="num">${fmt(x.opening_credit)}</td><td class="num">${fmt(x.period_debit)}</td><td class="num">${fmt(x.period_credit)}</td><td class="num">${fmt(x.closing_debit)}</td><td class="num">${fmt(x.closing_credit)}</td></tr>`).join('')||'<tr><td colspan="8">لا توجد حركة في الفترة</td></tr>'}
       </tbody><tfoot><tr><td colspan="2">الإجمالي</td><td class="num"></td><td class="num"></td><td class="num">${fmt(r.totals.period_debit)}</td><td class="num">${fmt(r.totals.period_credit)}</td><td class="num">${fmt(r.totals.closing_debit)}</td><td class="num">${fmt(r.totals.closing_credit)}</td></tr></tfoot></table>`;
@@ -366,7 +366,7 @@ async function rpRun(){
     const r=await api('/reports/income-statement'+(qs?'?'+qs:''));
     const rows=r.lines||[];
     rpCsv=[['البند','المبلغ']];
-    $('#rp-out').innerHTML=`<div class="sub">الفترة: ${bdi(r.period.start_date)} → ${bdi(r.period.end_date)}</div>
+    $('#rp-out').innerHTML=`<div class="sub">الفترة: من ${bdi(r.period.start_date)} إلى ${bdi(r.period.end_date)}</div>
       <table><thead><tr><th>البند</th><th>المبلغ</th></tr></thead><tbody>
       ${rows.map(x=>`<tr${['gross','net'].includes(x.section)?' style="font-weight:bold"':''}><td>${esc(x.label)}</td><td class="num">${fmt(x.amount)}</td></tr>`).join('')||'<tr><td colspan="2">لا توجد بيانات</td></tr>'}
       </tbody></table>`;
