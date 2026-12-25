@@ -729,42 +729,33 @@ CREATE OR REPLACE FUNCTION fn_import_alloc(p_id bigint)
 RETURNS TABLE(line_id bigint, description text, uom text, qty numeric, goods_egp numeric,
               cost_egp numeric, landed_egp numeric, unit_landed numeric, unit_purchase numeric,
               sell_price numeric, basis text)
-LANGUAGE plpgsql AS $$
-DECLARE s import_shipment; tot_goods numeric; tot_qty numeric; tot_weight numeric; c record;
-  base numeric; c_alloc numeric; l record; inc text[];
-BEGIN
-  SELECT * INTO s FROM import_shipment WHERE id = p_id;
-  SELECT coalesce(r.included_types, '{}') INTO inc FROM incoterm_rule r WHERE r.term = s.incoterm;
-  inc := coalesce(inc, '{}');
-  SELECT coalesce(sum(l.qty * l.unit_price_fx * s.fx_rate),0), coalesce(sum(l.qty),0),
-         coalesce(sum(l.weight),0)
-    INTO tot_goods, tot_qty, tot_weight
-    FROM import_shipment_line l WHERE l.shipment_id = p_id;
-  FOR l IN SELECT * FROM import_shipment_line WHERE shipment_id = p_id ORDER BY sort_order, id LOOP
-    line_id := l.id; description := l.description; uom := l.uom; qty := l.qty;
-    goods_egp := round(l.qty * l.unit_price_fx * s.fx_rate, 2);
-    unit_purchase := round(l.unit_price_fx * s.fx_rate, 4);
-    sell_price := l.sell_price; basis := s.alloc_basis;
-    cost_egp := 0;
-    FOR c IN SELECT * FROM import_cost WHERE shipment_id = p_id
-              AND coalesce(is_ours, NOT (cost_type = ANY(inc))) LOOP
-      base := CASE coalesce(c.alloc_basis, s.alloc_basis)
-                WHEN 'qty' THEN tot_qty
-                WHEN 'weight' THEN tot_weight
-                ELSE tot_goods END;
-      IF coalesce(base,0) = 0 THEN CONTINUE; END IF;
-      c_alloc := CASE coalesce(c.alloc_basis, s.alloc_basis)
-                   WHEN 'qty' THEN c.amount_egp * l.qty / base
-                   WHEN 'weight' THEN c.amount_egp * l.weight / base
-                   ELSE c.amount_egp * (l.qty * l.unit_price_fx * s.fx_rate) / base END;
-      cost_egp := cost_egp + c_alloc;
-    END LOOP;
-    cost_egp := round(cost_egp, 2);
-    landed_egp := goods_egp + cost_egp;
-    unit_landed := round(landed_egp / l.qty, 4);
-    RETURN NEXT;
-  END LOOP;
-END $$;
+LANGUAGE sql STABLE AS $$
+WITH s AS (SELECT * FROM import_shipment WHERE id = p_id),
+     inc AS (SELECT coalesce((SELECT r.included_types FROM incoterm_rule r WHERE r.term = s.incoterm), '{}') AS types FROM s),
+     ln AS (SELECT il.*, round(il.qty * il.unit_price_fx * s.fx_rate, 2) AS goods
+              FROM import_shipment_line il CROSS JOIN s WHERE il.shipment_id = p_id),
+     tot AS (SELECT coalesce(sum(goods), 0) AS g, coalesce(sum(qty), 0) AS q,
+                    coalesce(sum(weight), 0) AS w FROM ln),
+     cst AS (SELECT ic.*, coalesce(ic.alloc_basis, s.alloc_basis) AS b
+               FROM import_cost ic CROSS JOIN s CROSS JOIN inc
+              WHERE ic.shipment_id = p_id
+                AND coalesce(ic.is_ours, NOT (ic.cost_type = ANY(inc.types))))
+SELECT ln.id, ln.description, ln.uom, ln.qty, ln.goods,
+       cost.v,
+       round(ln.goods + cost.v, 2),
+       round((ln.goods + cost.v) / nullif(ln.qty, 0), 4),
+       round(ln.unit_price_fx * (SELECT fx_rate FROM s), 4),
+       ln.sell_price,
+       (SELECT alloc_basis FROM s)
+FROM ln CROSS JOIN tot
+CROSS JOIN LATERAL (
+  SELECT round(coalesce(sum(CASE cst.b
+             WHEN 'qty' THEN cst.amount_egp * ln.qty / nullif(tot.q, 0)
+             WHEN 'weight' THEN cst.amount_egp * ln.weight / nullif(tot.w, 0)
+             ELSE cst.amount_egp * ln.goods / nullif(tot.g, 0) END), 0), 2) AS v
+  FROM cst) cost
+ORDER BY ln.sort_order, ln.id
+$$;
 
 -- ترحيل الشحنة: مخزون بالتكلفة النهائية + قيد (مخزون / مورد خارجي + تكاليف استيراد)
 CREATE OR REPLACE FUNCTION post_import_shipment(p_id bigint) RETURNS bigint LANGUAGE plpgsql AS $$
