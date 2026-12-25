@@ -29,6 +29,8 @@ const ico = {
   home:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M9.5 21v-6h5v6"/></svg>',
   docs:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/><path d="M10 12h5M10 16h5"/></svg>',
   reports:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V4"/><path d="M4 20h16"/><path d="M8 16v-5M12.5 16V7M17 16v-8"/></svg>',
+  cart:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 4h2l2.2 10.2a2 2 0 0 0 2 1.6h7.4a2 2 0 0 0 2-1.6L21 7H6"/><circle cx="10" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/></svg>',
+  box:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 3 7.5v9L12 21l9-4.5v-9z"/><path d="M3 7.5 12 12l9-4.5"/><path d="M12 12v9"/></svg>',
   master:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>',
   settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1 2 2 0 1 1-4 0 1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 3 15a2 2 0 1 1 0-4 1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 9.6 4.4a2 2 0 1 1 4 0 1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.6 1.6 0 0 0 20.4 11a2 2 0 1 1 0 4z"/></svg>',
   plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>',
@@ -128,6 +130,8 @@ const NAV = [
   {hash: '#/', key: 'home', label: 'الرئيسية', icon: ico.home},
   {hash: '#/projects', key: 'projects', label: 'المشروعات', icon: ico.project},
   {hash: '#/documents', key: 'documents', label: 'المستندات', icon: ico.docs},
+  {hash: '#/purchasing', key: 'purchasing', label: 'المشتريات', icon: ico.cart},
+  {hash: '#/stock', key: 'stock', label: 'المخزون', icon: ico.box},
   {hash: '#/reports', key: 'reports', label: 'التقارير', icon: ico.reports},
   {hash: '#/master/parties', key: 'master', label: 'البيانات الأساسية', icon: ico.master},
   {hash: '#/settings', key: 'settings', label: 'الإعدادات', icon: ico.settings}
@@ -171,6 +175,8 @@ function route() {
     if (a === 'documents' && b) return screenDocDetail(b);
     if (a === 'documents') return screenDocuments();
     if (a === 'new') return screenDocForm(null, b);
+    if (a === 'purchasing') return screenPurchasing(b || 'PR');
+    if (a === 'stock') return screenStock(b || 'balances');
     if (a === 'projects') return screenProjects();
     if (a === 'master') return screenMaster(b || 'parties');
     if (a === 'reports') return screenReports();
@@ -350,6 +356,8 @@ async function screenDocDetail(id) {
     <div class="btn-row">
       ${canApprove ? `<button class="btn sm" id="act-approve">${ico.check} اعتماد</button>` : ''}
       ${canPost ? `<button class="btn sm" id="act-post">${ico.post} ترحيل</button>` : ''}
+      ${x.doc_type === 'PO' ? `<button class="btn sm soft" id="act-grn">${ico.box} إنشاء استلام</button>` : ''}
+      ${x.doc_type === 'GRN' ? `<button class="btn sm soft" id="act-inv">${ico.docs} إنشاء فاتورة مورد</button>` : ''}
     </div>`,
     `<div class="grid" style="grid-template-columns:1fr;gap:12px">
       <div class="card pad">
@@ -377,6 +385,17 @@ async function screenDocDetail(id) {
             <td class="num">${l.credit ? bdi(fmt(l.credit)) : '—'}</td></tr>`).join('') || '<tr><td colspan="6">لا توجد بنود</td></tr>'}</tbody>
         </table></div>
       </div>
+      <div class="card pad">
+        <div class="section-title" style="margin-top:0">سلسلة المستند</div>
+        <div style="font-size:13.5px;display:grid;gap:6px">
+          <div><span class="tag">المصدر</span> ${(d.source_docs || []).length
+            ? d.source_docs.map(sd => `<a href="#/documents/${sd.id}">${esc(DOC_LABEL[sd.doc_type] || sd.doc_type)} ${bdi(sd.doc_no)}</a>`).join(' • ')
+            : '<span class="muted">— لا يوجد (مستند أساسي)</span>'}</div>
+          <div><span class="tag">المستندات المتفرعة</span> ${(d.derived_docs || []).length
+            ? d.derived_docs.map(dd => `<a href="#/documents/${dd.id}">${esc(DOC_LABEL[dd.doc_type] || dd.doc_type)} ${bdi(dd.doc_no)}</a>`).join(' • ')
+            : '<span class="muted">— لا يوجد</span>'}</div>
+        </div>
+      </div>
       <div class="card">
         <div class="section-title" style="margin:0;padding:12px 14px 6px">القيد المحاسبي</div>
         ${je.length ? je.map(e => `<div style="padding:0 14px 6px" class="tag">قيد #${e.id} — ${bdi(fmtDate(e.entry_date))} — ${esc(e.status)}${e.posted_by ? ' • رحّله ' + esc(e.posted_by) : ''}${e.posted_at ? ' • ' + bdi(dt(e.posted_at)) : ''}</div>`).join('') +
@@ -390,6 +409,17 @@ async function screenDocDetail(id) {
     try { await api(`/documents/${id}/approve`, {method: 'POST'}); toast('تم اعتماد المستند'); route(); }
     catch (e) { toast(e.message, 'err'); }
   };
+  const makeFrom = (target, lines) => {
+    sessionStorage.setItem('alfagr-src', JSON.stringify({
+      target_type: target, id: x.id, doc_no: x.doc_no, doc_type: x.doc_type,
+      project_id: x.project_id, party_id: x.party_id,
+      lines: lines.map(l => ({item_code: l.item_code, qty: +l.qty, unit_price: +l.unit_price, source_line: l.id}))
+    }));
+    W = null;
+    location.hash = '#/new/' + target;
+  };
+  if ($('#act-grn')) $('#act-grn').onclick = () => makeFrom('GRN', lines);
+  if ($('#act-inv')) $('#act-inv').onclick = () => makeFrom('SUP_INV', lines);
   if (canPost) $('#act-post').onclick = async () => {
     try { await api(`/documents/${id}/post`, {method: 'POST'}); toast('تم ترحيل المستند'); route(); }
     catch (e) { toast(e.message, 'err'); }
@@ -404,6 +434,9 @@ const DOC_META = {
   FINAL_IPC: {project: 1, lines: 'items'},
   SUP_INV: {project: 1, party: 'supplier', lines: 'items'},
   PR: {project: 1, lines: 'items'},
+  PO: {project: 1, party: 'supplier', lines: 'items'},
+  GRN: {project: 1, party: 'supplier', lines: 'items', warehouse: 1},
+  ISSUE: {project: 1, lines: 'items', warehouse: 1},
   RECEIPT: {project: 1, party: 'client', cash: 1, contra: 'ar', amount: 1},
   PAYMENT: {project: 1, party: 'supplier', cash: 1, contra: 'ap', amount: 1},
   JV: {lines: 'jv'}
@@ -417,13 +450,27 @@ const clearDraft = () => { try { localStorage.removeItem(DRAFT_KEY); } catch {} 
 
 function newWizard(type) {
   const types = availableDocTypes();
-  return {
+  const w = {
     step: 1,
     type: type && types.includes(type) ? type : null,
     header: {doc_date: today(), project_id: '', party_id: '', cash_account: '', contra_account: '', amount: ''},
     lines: [{item_code: '', qty: 1, unit_price: ''}],
     ts: Date.now()
   };
+  const raw = sessionStorage.getItem('alfagr-src');
+  if (raw && type) {
+    try {
+      const src = JSON.parse(raw);
+      if (src && src.target_type === type) {
+        w.source = {id: src.id, doc_no: src.doc_no, doc_type: src.doc_type};
+        w.header.project_id = src.project_id || '';
+        w.header.party_id = src.party_id || '';
+        if (src.lines && src.lines.length) w.lines = src.lines;
+        sessionStorage.removeItem('alfagr-src');
+      }
+    } catch (e) {}
+  }
+  return w;
 }
 function availableDocTypes() {
   return ((S.look?.doc_types) || []).filter(t => DOC_META[t]);
@@ -524,6 +571,10 @@ function renderWizard() {
           <label class="field"><span>الكمية</span><input type="number" min="0.001" step="0.001" data-f="qty" data-i="${i}" value="${esc(l.qty ?? 1)}"></label>
           <label class="field"><span>سعر الوحدة</span><input type="number" min="0" step="0.01" data-f="unit_price" data-i="${i}" value="${esc(l.unit_price ?? '')}"></label>
         </div>
+        ${m.warehouse ? `<label class="field"><span>المخزن <b class="req">*</b></span>
+          <select data-f="warehouse_id" data-i="${i}">
+            ${(S.look.warehouses || []).map(w => `<option value="${w.id}" ${String(l.warehouse_id) === String(w.id) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}
+          </select></label>` : ''}
         ${W.lines.length > 1 ? `<button class="btn sm ghost" data-del="${i}">حذف البند</button>` : ''}
       </div>`).join('');
     const total = m.lines === 'jv' ? null : W.lines.reduce((s, l) => s + (+l.qty || 0) * (+l.unit_price || 0), 0);
@@ -613,7 +664,12 @@ async function saveWizard() {
   if (m.amount) body.lines.push({qty: 1, unit_price: +W.header.amount});
   else W.lines.forEach(l => {
     if (m.lines === 'jv') body.lines.push({account_code: l.account_code || (S.look.accounts || [])[0]?.code, debit: +(l.debit || 0), credit: +(l.credit || 0)});
-    else body.lines.push({item_code: l.item_code || (S.look.items || [])[0]?.code, qty: +(l.qty || 1), unit_price: +(l.unit_price || 0), project_id: body.project_id});
+    else {
+      const row = {item_code: l.item_code || (S.look.items || [])[0]?.code, qty: +(l.qty || 1), unit_price: +(l.unit_price || 0), project_id: body.project_id};
+      if (m.warehouse) row.warehouse_id = +(l.warehouse_id || (S.look.warehouses || [])[0]?.id || 0) || null;
+      if (l.source_line) row.source_line = +l.source_line;
+      body.lines.push(row);
+    }
   });
   try {
     const r = await api('/documents', {method: 'POST', body});
@@ -962,6 +1018,7 @@ async function boot() {
   if (!S.token) return loginScreen();
   try {
     S.look = await api('/api/lookups');
+    try { S.look.warehouses = await api('/warehouses'); } catch (e) { S.look.warehouses = []; }
     S.role = S.look.role;
     S.me = {username: sessionStorage.getItem('alfagr-user') || ''};
     if (!S.me.username) {
@@ -978,3 +1035,121 @@ async function boot() {
 /* حفظ اسم المستخدم بعد الدخول لعرضه في الشريط */
 const _api = api;
 window.addEventListener('DOMContentLoaded', boot);
+
+/* ============================================================
+   المشتريات — من طلب الشراء حتى فاتورة المورد
+   ============================================================ */
+const PURCH_TABS = [['PR', 'طلبات شراء'], ['PO', 'أوامر شراء'], ['GRN', 'استلامات'], ['SUP_INV', 'فواتير موردين']];
+const purState = {q: ''};
+
+async function screenPurchasing(kind) {
+  const tab = PURCH_TABS.some(t => t[0] === kind) ? kind : 'PR';
+  shell('purchasing', `
+    <div class="title">المشتريات <small>من الطلب حتى فاتورة المورد</small></div>
+    <div class="btn-row"><a class="btn" href="#/new/${tab}">${ico.plus} ${esc(DOC_LABEL[tab])}</a></div>`,
+    `<div class="card pad" style="margin-bottom:10px">
+      <div class="btn-row">
+        ${PURCH_TABS.map(t => `<a class="btn sm ${t[0] === tab ? '' : 'soft'}" href="#/purchasing/${t[0]}">${esc(t[1])}</a>`).join('')}
+      </div>
+    </div>
+    <div class="card pad" style="margin-bottom:10px">
+      <label class="field"><span>بحث</span>
+        <input id="p-q" placeholder="رقم المستند أو الطرف أو المشروع" value="${esc(purState.q)}"></label>
+    </div>
+    <div id="plist"><div class="card pad"><div class="skeleton"></div></div></div>`);
+
+  const d = await api('/api/documents');
+  const all = (d.documents || []).filter(x => x.doc_type === tab);
+  const draw = () => {
+    const q = purState.q.trim().toLowerCase();
+    const rows = all.filter(x => !q || [x.doc_no, x.party, x.project, x.source_doc_no].some(v => String(v || '').toLowerCase().includes(q)));
+    if (!rows.length) {
+      $('#plist').innerHTML = emptyState('لا توجد مستندات في هذا النوع', 'اضغط الزر في الأعلى لإنشاء أول مستند');
+      return;
+    }
+    $('#plist').innerHTML = `
+      <div class="card table-wrap"><table class="data docs-table">
+        <thead><tr><th>الرقم</th><th class="hide-sm">الطرف</th><th class="hide-sm">المشروع</th><th>التاريخ</th><th>القيمة</th><th class="hide-sm">المصدر</th><th>الحالة</th></tr></thead>
+        <tbody>${rows.map(x => `<tr onclick="location.hash='#/documents/${x.id}'" style="cursor:pointer">
+          <td>${bdi(x.doc_no)}<span class="chip-inline">${chip(x.status)}</span></td>
+          <td class="hide-sm">${esc(x.party || '—')}</td>
+          <td class="hide-sm">${esc(x.project || '—')}</td>
+          <td>${bdi(fmtDate(x.doc_date))}</td>
+          <td class="num">${+x.total ? bdi(fmt(x.total)) : '—'}</td>
+          <td class="hide-sm">${x.source_doc_id ? `<a href="#/documents/${x.source_doc_id}">${bdi(x.source_doc_no)}</a>` : '—'}</td>
+          <td class="hide-sm">${chip(x.status)}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>`;
+  };
+  $('#p-q').oninput = e => { purState.q = e.target.value; draw(); };
+  draw();
+}
+
+/* ============================================================
+   المخزون — أرصدة وحركات
+   ============================================================ */
+const STOCK_TABS = [['balances', 'أرصدة الأصناف'], ['movements', 'حركات المخزن']];
+const stState = {q: '', wh: ''};
+
+async function screenStock(kind) {
+  const tab = STOCK_TABS.some(t => t[0] === kind) ? kind : 'balances';
+  shell('stock', `
+    <div class="title">المخزون <small>الأرصدة وحركات المخزن</small></div>
+    <div class="btn-row">
+      <a class="btn sm ${tab === 'balances' ? '' : 'soft'}" href="#/stock/balances">أرصدة الأصناف</a>
+      <a class="btn sm ${tab === 'movements' ? '' : 'soft'}" href="#/stock/movements">حركات المخزن</a>
+      <a class="btn sm ghost" href="#/new/GRN">${ico.plus} استلام</a>
+      <a class="btn sm ghost" href="#/new/ISSUE">${ico.plus} صرف</a>
+    </div>`,
+    `<div class="card pad" style="margin-bottom:10px">
+      <div class="field-row">
+        <label class="field"><span>بحث بالصنف</span><input id="s-q" placeholder="اسم الصنف أو الكود" value="${esc(stState.q)}"></label>
+        <label class="field"><span>المخزن</span><select id="s-wh"><option value="">كل المخازن</option></select></label>
+      </div>
+    </div>
+    <div id="slist"><div class="card pad"><div class="skeleton"></div></div></div>`);
+
+  const data = tab === 'balances' ? await api('/api/stock/balances') : await api('/api/stock/movements');
+  const whs = data.warehouses || [];
+  $('#s-wh').innerHTML = '<option value="">كل المخازن</option>' +
+    whs.map(w => `<option value="${w.id}" ${String(stState.wh) === String(w.id) ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+
+  const draw = () => {
+    const q = stState.q.trim().toLowerCase();
+    if (tab === 'balances') {
+      const rows = (data.balances || []).filter(b =>
+        (!stState.wh || String(b.warehouse_id) === String(stState.wh)) &&
+        (!q || [b.item_name, b.item_code].some(v => String(v || '').toLowerCase().includes(q))));
+      if (!rows.length) { $('#slist').innerHTML = emptyState('لا توجد أرصدة', 'الأرصدة تظهر بعد ترحيل الاستلامات والصرف'); return; }
+      $('#slist').innerHTML = `<div class="card table-wrap"><table class="data docs-table">
+        <thead><tr><th>الصنف</th><th class="hide-sm">الكود</th><th class="hide-sm">الوحدة</th><th>المخزن</th><th>الرصيد</th><th>القيمة</th></tr></thead>
+        <tbody>${rows.map(b => `<tr>
+          <td>${esc(b.item_name || '—')}</td>
+          <td class="hide-sm">${bdi(b.item_code || '—')}</td>
+          <td class="hide-sm">${esc(b.uom || '—')}</td>
+          <td>${esc(b.warehouse_name || '—')}</td>
+          <td class="num">${bdi(fmt(b.qty))}</td>
+          <td class="num">${bdi(fmt(b.value))}</td>
+        </tr>`).join('')}</tbody></table></div>`;
+    } else {
+      const rows = (data.movements || []).filter(m =>
+        (!stState.wh || String(m.warehouse_id) === String(stState.wh)) &&
+        (!q || [m.item_name, m.item_code, m.doc_no].some(v => String(v || '').toLowerCase().includes(q))));
+      if (!rows.length) { $('#slist').innerHTML = emptyState('لا توجد حركات', 'الحركات تُسجَّل من الاستلامات والصرف المرحّلة'); return; }
+      $('#slist').innerHTML = `<div class="card table-wrap"><table class="data docs-table">
+        <thead><tr><th>التاريخ</th><th>المستند</th><th>الصنف</th><th class="hide-sm">المخزن</th><th>داخل</th><th>خارج</th><th class="hide-sm">المشروع</th></tr></thead>
+        <tbody>${rows.map(m => `<tr>
+          <td>${bdi(fmtDate(m.doc_date))}</td>
+          <td><a href="#/documents/${m.document_id}">${bdi(m.doc_no)}</a></td>
+          <td>${esc(m.item_name || m.item_code || '—')}</td>
+          <td class="hide-sm">${esc(m.warehouse_name || '—')}</td>
+          <td class="num">${+m.signed_qty > 0 ? bdi(fmt(m.signed_qty)) : '—'}</td>
+          <td class="num">${+m.signed_qty < 0 ? bdi(fmt(-m.signed_qty)) : '—'}</td>
+          <td class="hide-sm">${esc(m.project_name || '—')}</td>
+        </tr>`).join('')}</tbody></table></div>`;
+    }
+  };
+  $('#s-q').oninput = e => { stState.q = e.target.value; draw(); };
+  $('#s-wh').onchange = e => { stState.wh = e.target.value; draw(); };
+  draw();
+}

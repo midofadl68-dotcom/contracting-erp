@@ -379,7 +379,62 @@ def document_detail(doc_id: int, s=Session):
             "FROM journal_line l LEFT JOIN account a ON a.code=l.account_code "
             "WHERE l.entry_id = ANY(%s) ORDER BY l.id",
             [[e["id"] for e in entries]]).fetchall()
-    return {"document": d, "lines": lines, "journal": entries, "journal_lines": jlines}
+    source = db.execute(
+        "SELECT DISTINCT sd.id, sd.doc_no, sd.doc_type FROM document_line dl "
+        "JOIN document_line sl ON sl.id=dl.source_line JOIN document sd ON sd.id=sl.document_id "
+        "WHERE dl.document_id=%s", [doc_id]).fetchall()
+    derived = db.execute(
+        "SELECT DISTINCT dd.id, dd.doc_no, dd.doc_type, dd.status FROM document_line dl "
+        "JOIN document_line sl ON sl.source_line=dl.id JOIN document dd ON dd.id=sl.document_id "
+        "WHERE dl.document_id=%s", [doc_id]).fetchall()
+    return {"document": d, "lines": lines, "journal": entries, "journal_lines": jlines,
+            "source_docs": source, "derived_docs": derived}
+
+@app.get("/api/stock/balances")
+def stock_balances(q: str = "", warehouse_id: int | None = None, s=Session):
+    """أرصدة الأصناف في المخازن (من جدول الأرصدة الذي يحدّثه الترحيل)."""
+    db, user = s
+    rows = db.execute(
+        "SELECT b.item_code, i.name AS item_name, i.uom, b.warehouse_id, w.name AS warehouse_name, "
+        "  b.qty, b.value "
+        "FROM stock_balance b LEFT JOIN item i ON i.code=b.item_code "
+        "LEFT JOIN warehouse w ON w.id=b.warehouse_id "
+        "WHERE (%s='' OR i.name ILIKE %s OR b.item_code ILIKE %s) "
+        "  AND (%s IS NULL OR b.warehouse_id=%s) "
+        "ORDER BY i.name, w.name LIMIT 1000",
+        [q, f"%{q}%", f"%{q}%", warehouse_id, warehouse_id]).fetchall()
+    wh = db.execute("SELECT id, name FROM warehouse ORDER BY name").fetchall()
+    return {"balances": rows, "warehouses": wh}
+
+@app.get("/api/stock/movements")
+def stock_movements(item_code: str = "", warehouse_id: int | None = None,
+                    project_id: int | None = None, limit: int = 300, s=Session):
+    """حركات المخزن: استلام (+qty) وصرف (-qty) من المستندات المرحّلة فقط."""
+    db, user = s
+    rows = db.execute(
+        "SELECT d.id AS document_id, d.doc_no, d.doc_type, d.doc_date, l.item_code, "
+        "  i.name AS item_name, i.uom, l.warehouse_id, w.name AS warehouse_name, "
+        "  l.qty, l.unit_price, p.name AS project_name, "
+        "  CASE WHEN d.doc_type='GRN' THEN l.qty ELSE -l.qty END AS signed_qty "
+        "FROM document_line l JOIN document d ON d.id=l.document_id "
+        "LEFT JOIN item i ON i.code=l.item_code LEFT JOIN warehouse w ON w.id=l.warehouse_id "
+        "LEFT JOIN project p ON p.id=d.project_id "
+        "WHERE d.status='posted' AND d.doc_type IN ('GRN','ISSUE') "
+        "  AND (%s='' OR l.item_code=%s) AND (%s IS NULL OR l.warehouse_id=%s) "
+        "  AND (%s IS NULL OR d.project_id=%s) "
+        "ORDER BY d.doc_date DESC, d.id DESC LIMIT %s",
+        [item_code, item_code, warehouse_id, warehouse_id, project_id, project_id, limit]).fetchall()
+    items = db.execute("SELECT code, name, uom FROM item ORDER BY name").fetchall()
+    wh = db.execute("SELECT id, name FROM warehouse ORDER BY name").fetchall()
+    return {"movements": rows, "items": items, "warehouses": wh}
+
+@app.get("/api/accounts")
+def accounts_tree(s=Session):
+    """دليل الحسابات كامل لبناء شجرة الحسابات في الواجهة."""
+    db, user = s
+    rows = db.execute(
+        "SELECT code, name, parent_code, is_postable, require_project FROM account ORDER BY code").fetchall()
+    return {"accounts": rows}
 
 @app.get("/api/documents")
 def documents(s=Session):
@@ -390,6 +445,10 @@ def documents(s=Session):
         "SELECT d.id, d.doc_type, d.doc_no, d.doc_date, d.status, "
         "  p.name AS project, pt.name AS party, "
         "  (SELECT coalesce(sum(qty*unit_price),0) FROM document_line WHERE document_id=d.id) AS total, "
+        "  (SELECT sd.doc_no FROM document_line dl JOIN document_line sl ON sl.id=dl.source_line "
+        "     JOIN document sd ON sd.id=sl.document_id WHERE dl.document_id=d.id LIMIT 1) AS source_doc_no, "
+        "  (SELECT sd.id FROM document_line dl JOIN document_line sl ON sl.id=dl.source_line "
+        "     JOIN document sd ON sd.id=sl.document_id WHERE dl.document_id=d.id LIMIT 1) AS source_doc_id, "
         "  u.username AS created_by "
         "FROM document d LEFT JOIN project p ON p.id=d.project_id "
         "LEFT JOIN party pt ON pt.id=d.party_id LEFT JOIN app_user u ON u.id=d.created_by "
