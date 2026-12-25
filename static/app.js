@@ -455,6 +455,20 @@ function stepBar() {
   return `<div class="stepper">${[1, 2, 3, 4].map(i => `<div class="${W.step >= i ? 'on' : ''}"></div>`).join('')}</div>`;
 }
 
+function wizardCanNext() {
+  if (W.step === 1) return !!W.type;
+  if (W.step === 2) {
+    const m = DOC_META[W.type];
+    if (m.amount && !(+W.header.amount > 0)) return false;
+    if (['IPC', 'PR'].includes(W.type) && !W.header.project_id) return false;
+    if (m.party && !W.header.party_id) return false;
+    if (m.cash && !W.header.cash_account) return false;
+    return true;
+  }
+  return true;
+}
+function syncNext() { const b = $('#w-next'); if (b) b.disabled = !wizardCanNext(); }
+
 function renderWizard() {
   saveDraft();
   const types = availableDocTypes();
@@ -541,9 +555,7 @@ function renderWizard() {
     </div>`;
   }
 
-  const canNext = W.step === 1 ? !!W.type
-    : W.step === 2 ? (!DOC_META[W.type].amount || (+W.header.amount > 0)) && (W.type !== 'IPC' && W.type !== 'PR' || !!W.header.project_id)
-    : true;
+  const canNext = wizardCanNext();
 
   shell('documents', `
     <div class="title"><a href="#/documents" class="btn sm ghost">${ico.back} إلغاء</a>
@@ -559,7 +571,7 @@ function renderWizard() {
   // ربط الأحداث
   $$('#wizard [data-type]').forEach(b => b.onclick = () => { W.type = b.dataset.type; W.step = 2; renderWizard(); });
   if (W.step === 2) {
-    const bind = (id, key, cast = v => v) => { const el = $('#' + id); if (el) el.onchange = () => { W.header[key] = cast(el.value); saveDraft(); }; };
+    const bind = (id, key, cast = v => v) => { const el = $('#' + id); if (el) el.onchange = () => { W.header[key] = cast(el.value); saveDraft(); syncNext(); }; };
     bind('h-date', 'doc_date'); bind('h-project', 'project_id'); bind('h-party', 'party_id');
     bind('h-cash', 'cash_account'); bind('h-contra', 'contra_account'); bind('h-amount', 'amount');
     if (m.contra && !W.header.contra_account) {
