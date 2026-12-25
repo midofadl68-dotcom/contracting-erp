@@ -60,6 +60,14 @@ def _periods(year: int, period_type: str):
             yield start, _month_end(start)
 
 
+def clean_text(v):
+    """نص منظّف أو None (لمنع حفظ نصوص فارغة)."""
+    if v is None:
+        return None
+    v = str(v).strip()
+    return v or None
+
+
 class TaxRuleIn(BaseModel):
     tax_key: str
     period_type: Literal["monthly", "quarterly", "annual"]
@@ -511,3 +519,134 @@ def install(app):
             raise HTTPException(403, "فتح الفترة للمدير المالي أو مدير النظام")
         db.execute("UPDATE fiscal_period SET is_open=true WHERE id=%s", [period_id])
         return {"ok": True, "open": True}
+
+    # ================= تشوينات الموقع (محضر تشوينات) =================
+    SITE_STORE_ROLES = ("admin", "finance_mgr", "accountant", "site_eng", "storekeeper")
+
+    class SiteStoreLineIn(BaseModel):
+        item_code: str | None = None
+        description: str = Field(min_length=2, max_length=300)
+        uom: str | None = Field(default=None, max_length=20)
+        qty: Decimal = Field(gt=0)
+        unit_price: Decimal = Field(default=Decimal(0), ge=0)
+        grn_document_id: int | None = None
+        notes: str | None = Field(default=None, max_length=300)
+
+    class SiteStoreIn(BaseModel):
+        doc_date: date
+        project_id: int
+        recipient: str = Field(min_length=2, max_length=200)
+        entity: str | None = Field(default=None, max_length=200)
+        notes: str | None = Field(default=None, max_length=500)
+        lines: list[SiteStoreLineIn] = Field(min_length=1)
+
+    def _site_store_docs(db, project_id):
+        return db.execute(
+            "SELECT d.id, d.doc_no, d.doc_date, d.project_id, p.name AS project_name, d.recipient, "
+            "  d.entity, d.notes, "
+            "  (SELECT count(*) FROM site_store_line WHERE doc_id=d.id) AS line_count, "
+            "  (SELECT coalesce(sum(qty),0) FROM site_store_line WHERE doc_id=d.id) AS total_qty, "
+            "  (SELECT coalesce(sum(qty*unit_price),0) FROM site_store_line WHERE doc_id=d.id) AS total_value "
+            "FROM site_store_doc d LEFT JOIN project p ON p.id=d.project_id "
+            "WHERE (%s::int IS NULL OR d.project_id=%s::int) "
+            "ORDER BY d.doc_date DESC, d.id DESC LIMIT 300",
+            [project_id, project_id]).fetchall()
+
+    @app.get("/api/site-stores")
+    def site_stores(project_id: int | None = None, s=Session):
+        db, user = s
+        if user["role"] not in SITE_STORE_ROLES:
+            raise HTTPException(403, "تشوينات الموقع للمخزن والموقع والحسابات")
+        docs = _site_store_docs(db, project_id)
+        lines = db.execute(
+            "SELECT l.id, l.doc_id, l.item_code, l.description, l.uom, l.qty, l.unit_price, l.notes, "
+            "  l.grn_document_id, i.name AS item_name "
+            "FROM site_store_line l JOIN site_store_doc d ON d.id=l.doc_id "
+            "LEFT JOIN item i ON i.code=l.item_code "
+            "WHERE (%s::int IS NULL OR d.project_id=%s::int) "
+            "ORDER BY l.doc_id, l.sort_order, l.id", [project_id, project_id]).fetchall()
+        consumed = db.execute(
+            "SELECT dl.item_code, sum(dl.qty) AS qty FROM document_line dl "
+            "JOIN document dd ON dd.id=dl.document_id "
+            "WHERE dd.status='posted' AND dd.doc_type='ISSUE' AND dl.item_code IS NOT NULL "
+            "  AND (%s::int IS NULL OR dd.project_id=%s::int) GROUP BY 1",
+            [project_id, project_id]).fetchall()
+        consumed_by = {r["item_code"]: float(r["qty"]) for r in consumed}
+        by_doc = {}
+        for l in lines:
+            by_doc.setdefault(l["doc_id"], []).append(l)
+        for d in docs:
+            d["lines"] = by_doc.get(d["id"], [])
+        items = {}
+        for l in lines:
+            key = l["item_code"] or (l["description"] or "").strip()
+            row = items.setdefault(key, {"key": key, "item_code": l["item_code"],
+                                         "name": l["item_name"] or l["description"], "uom": l["uom"],
+                                         "received": 0.0, "value": 0.0, "docs": set()})
+            row["received"] += float(l["qty"])
+            row["value"] += float(l["qty"]) * float(l["unit_price"] or 0)
+            row["docs"].add(l["doc_id"])
+        agg = []
+        for row in items.values():
+            used = consumed_by.get(row["item_code"], 0.0) if row["item_code"] else 0.0
+            agg.append({"key": row["key"], "item_code": row["item_code"], "name": row["name"],
+                        "uom": row["uom"], "received": row["received"], "consumed": used,
+                        "remaining": row["received"] - used, "value": row["value"],
+                        "avg_price": (row["value"] / row["received"]) if row["received"] else 0.0,
+                        "doc_count": len(row["docs"])})
+        agg.sort(key=lambda r: r["name"] or "")
+        return {"docs": docs, "items": agg,
+                "projects": db.execute("SELECT id, name FROM project ORDER BY name").fetchall(),
+                "totals": {"docs": len(docs), "value": sum(r["value"] for r in agg),
+                           "items": len(agg), "qty": sum(r["received"] for r in agg)}}
+
+    @app.get("/api/site-stores/{store_id}")
+    def site_store_detail(store_id: int, s=Session):
+        db, user = s
+        if user["role"] not in SITE_STORE_ROLES:
+            raise HTTPException(403, "تشوينات الموقع للمخزن والموقع والحسابات")
+        doc = db.execute(
+            "SELECT d.*, p.name AS project_name, c.name AS client_name FROM site_store_doc d "
+            "LEFT JOIN project p ON p.id=d.project_id LEFT JOIN party c ON c.id=p.client_id "
+            "WHERE d.id=%s", [store_id]).fetchone()
+        if not doc:
+            raise HTTPException(404, "محضر التشوين غير موجود")
+        doc["lines"] = db.execute(
+            "SELECT l.*, i.name AS item_name FROM site_store_line l "
+            "LEFT JOIN item i ON i.code=l.item_code WHERE l.doc_id=%s ORDER BY l.sort_order, l.id",
+            [store_id]).fetchall()
+        return {"doc": doc}
+
+    @app.post("/api/site-stores", status_code=201)
+    def create_site_store(body: SiteStoreIn, s=Session):
+        db, user = s
+        if user["role"] not in SITE_STORE_ROLES:
+            raise HTTPException(403, "إنشاء محضر تشوين للمخزن والموقع والحسابات")
+        if not db.execute("SELECT 1 FROM project WHERE id=%s", [body.project_id]).fetchone():
+            raise HTTPException(400, "المشروع غير موجود")
+        who = db.execute("SELECT username FROM app_user WHERE id=%s", [user["id"]]).fetchone()
+        doc_id = db.execute(
+            "INSERT INTO site_store_doc(doc_date, project_id, recipient, entity, notes, created_by) "
+            "VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",
+            [body.doc_date, body.project_id, body.recipient.strip(), clean_text(body.entity),
+             clean_text(body.notes), who["username"] if who else None]).fetchone()["id"]
+        db.execute("UPDATE site_store_doc SET doc_no = 'TSW-' || to_char(doc_date,'YYYY') || '-' || "
+                   "lpad(id::text, 3, '0') WHERE id=%s", [doc_id])
+        order = 0
+        for line in body.lines:
+            order += 10
+            db.execute(
+                "INSERT INTO site_store_line(doc_id, item_code, description, uom, qty, unit_price, "
+                "  grn_document_id, notes, sort_order) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                [doc_id, line.item_code or None, line.description.strip(), clean_text(line.uom),
+                 line.qty, line.unit_price, line.grn_document_id, clean_text(line.notes), order])
+        row = db.execute("SELECT doc_no FROM site_store_doc WHERE id=%s", [doc_id]).fetchone()
+        return {"id": doc_id, "doc_no": row["doc_no"]}
+
+    @app.delete("/api/site-stores/{store_id}")
+    def delete_site_store(store_id: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "حذف محضر التشوين للمدير فقط")
+        db.execute("DELETE FROM site_store_doc WHERE id=%s", [store_id])
+        return {"ok": True}

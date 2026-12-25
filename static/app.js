@@ -1296,7 +1296,7 @@ async function screenPurchasing(kind) {
 /* ============================================================
    المخزون — أرصدة وحركات
    ============================================================ */
-const STOCK_TABS = [['balances', 'أرصدة الأصناف'], ['movements', 'حركات المخزن']];
+const STOCK_TABS = [['balances', 'أرصدة الأصناف'], ['movements', 'حركات المخزن'], ['stores', 'تشوينات الموقع']];
 const stState = {q: '', wh: ''};
 
 async function screenStock(kind) {
@@ -1317,6 +1317,7 @@ async function screenStock(kind) {
     </div>
     <div id="slist"><div class="card pad"><div class="skeleton"></div></div></div>`);
 
+  if (tab === 'stores') return screenSiteStores();
   const data = tab === 'balances' ? await api('/api/stock/balances') : await api('/api/stock/movements');
   const whs = data.warehouses || [];
   $('#s-wh').innerHTML = '<option value="">كل المخازن</option>' +
@@ -2107,4 +2108,168 @@ async function accountingClosing() {
     try { await api(`/api/periods/${b.dataset.open}/open`, {method: 'POST'}); toast('تم فتح الفترة'); route(); }
     catch (e) { toast(e.message, 'err'); }
   });
+}
+
+/* ============================================================
+   تشوينات الموقع (محضر تشوينات)
+   ============================================================ */
+const storeState = {project: null, form: false, data: null};
+
+async function screenSiteStores() {
+  const projs = await api('/api/lookups');
+  const list = projs.projects || [];
+  const pid = storeState.project || (list[0] && list[0].id);
+  storeState.project = pid;
+  const d = await api('/api/site-stores' + (pid ? '?project_id=' + pid : ''));
+  storeState.data = d;
+  const t = d.totals || {};
+  shell('stock', `<div class="title">تشوينات الموقع <small>محاضر التشوين وأرصدة مواد الموقع</small></div>
+    <div class="btn-row">
+      <a class="btn sm soft" href="#/stock/balances">أرصدة الأصناف</a>
+      <a class="btn sm soft" href="#/stock/movements">حركات المخزن</a>
+      <a class="btn sm" href="#/stock/stores">تشوينات الموقع</a>
+      <button class="btn sm ghost" id="tsw-new">${ico.plus} محضر تشوين</button>
+    </div>`,
+    `<div class="card pad" style="margin-bottom:10px">
+      <label class="field" style="margin:0"><span>المشروع</span><select id="tsw-proj">${list.map(p =>
+        `<option value="${p.id}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+    </div>
+    <div class="kpis">
+      ${kpi('قيمة التشوينات', bdi(fmt(t.value)), (t.items || 0) + ' صنف في الموقع', ico.box)}
+      ${kpi('عدد المحاضر', String(t.docs || 0), 'محضر تشوين مسجّل', ico.docs)}
+      ${kpi('إجمالي الكميات', bdi(fmt(t.qty, 3)), 'مجموع الوارد للموقع', ico.trend)}
+    </div>
+    <div id="tsw-form"></div>
+    <div class="card table-wrap" style="margin-bottom:12px"><table class="data docs-table">
+      <thead><tr><th>الصنف</th><th>الوحدة</th><th>وارد</th><th>مصروف</th><th>المتبقي</th>
+        <th class="hide-sm">متوسط السعر</th><th>القيمة</th></tr></thead>
+      <tbody>${(d.items || []).length ? d.items.map(r => `<tr>
+        <td>${esc(r.name)}${r.item_code ? ` <span class="tag">${bdi(r.item_code)}</span>` : ''}</td>
+        <td>${esc(r.uom || '—')}</td>
+        <td class="num">${bdi(fmt(r.received, 3))}</td>
+        <td class="num">${r.consumed ? bdi(fmt(r.consumed, 3)) : '—'}</td>
+        <td class="num"><b>${bdi(fmt(r.remaining, 3))}</b></td>
+        <td class="num hide-sm">${bdi(fmt(r.avg_price))}</td>
+        <td class="num">${bdi(fmt(r.value))}</td>
+      </tr>`).join('') : `<tr><td colspan="7">${emptyState('لا توجد تشوينات لهذا المشروع', 'اضغط «محضر تشوين» لإضافة أول محضر')}</td></tr>`}</tbody>
+    </table></div>
+    <div class="section-title">محاضر التشوين</div>
+    ${(d.docs || []).length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>المحضر</th><th>التاريخ</th><th>المستلم</th><th class="hide-sm">الجهة</th>
+        <th class="hide-sm">بنود</th><th>الكمية</th><th>القيمة</th><th></th></tr></thead>
+      <tbody>${d.docs.map(x => `<tr>
+        <td>${bdi(x.doc_no || ('#' + x.id))}</td>
+        <td>${bdi(fmtDate(x.doc_date))}</td>
+        <td>${esc(x.recipient)}</td>
+        <td class="hide-sm">${esc(x.entity || '—')}</td>
+        <td class="hide-sm">${x.line_count}</td>
+        <td class="num">${bdi(fmt(x.total_qty, 3))}</td>
+        <td class="num">${bdi(fmt(x.total_value))}</td>
+        <td><button class="btn sm soft" data-print="${x.id}">طباعة</button></td>
+      </tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد محاضر', 'أنشئ محضر تشوين جديد من الزر أعلاه')}`);
+  $('#tsw-proj').onchange = e => { storeState.project = +e.target.value; route(); };
+  $('#tsw-new').onclick = () => siteStoreForm(pid, d);
+  $$('[data-print]').forEach(b => b.onclick = () => printTashwin(+b.dataset.print));
+}
+
+function siteStoreForm(pid, d) {
+  const host = $('#tsw-form');
+  const lineRow = (i) => `<tr>
+    <td><input class="tsw-desc" placeholder="بيان الصنف" style="min-width:190px"></td>
+    <td><input class="tsw-uom" placeholder="متر" style="width:80px"></td>
+    <td><input class="tsw-qty" type="number" step="0.001" min="0" inputmode="decimal" style="width:95px"></td>
+    <td><input class="tsw-price" type="number" step="0.01" min="0" inputmode="decimal" style="width:100px" placeholder="0"></td>
+    <td><input class="tsw-note" placeholder="ملاحظات" style="width:130px"></td>
+    <td><button type="button" class="btn sm ghost tsw-del">حذف</button></td>
+  </tr>`;
+  host.innerHTML = `<div class="card pad" style="margin-bottom:10px">
+    <div class="section-title" style="margin-top:0">محضر تشوين جديد</div>
+    <div class="field-row">
+      <label class="field"><span>التاريخ</span><input id="tsw-date" type="date" value="${today()}"></label>
+      <label class="field"><span>اسم المستلم</span><input id="tsw-recipient" placeholder="شركة جرين موديننج للمقاولات - GMC"></label>
+    </div>
+    <label class="field"><span>الجهة المستلمة</span><input id="tsw-entity" placeholder="مستشفى هيفين 6 اكتوبر"></label>
+    <div class="table-wrap" style="margin:10px 0"><table class="data">
+      <thead><tr><th>البيان</th><th>الوحدة</th><th>الكمية</th><th>سعر الوحدة</th><th>ملاحظات</th><th></th></tr></thead>
+      <tbody id="tsw-lines">${lineRow(0)}</tbody>
+    </table></div>
+    <div class="btn-row">
+      <button class="btn sm soft" id="tsw-add">${ico.plus} بند</button>
+      <button class="btn" id="tsw-save">حفظ وطباعة</button>
+      <button class="btn ghost" id="tsw-cancel">إلغاء</button>
+    </div>
+  </div>`;
+  const bindDel = () => $$('#tsw-lines .tsw-del').forEach(b => b.onclick = () => { b.closest('tr').remove(); });
+  bindDel();
+  $('#tsw-add').onclick = () => { $('#tsw-lines').insertAdjacentHTML('beforeend', lineRow(0)); bindDel(); };
+  $('#tsw-cancel').onclick = () => { host.innerHTML = ''; };
+  $('#tsw-save').onclick = async () => {
+    const lines = $$('#tsw-lines tr').map(tr => ({
+      description: tr.querySelector('.tsw-desc').value.trim(),
+      uom: tr.querySelector('.tsw-uom').value.trim() || null,
+      qty: Number(tr.querySelector('.tsw-qty').value || 0),
+      unit_price: Number(tr.querySelector('.tsw-price').value || 0),
+      notes: tr.querySelector('.tsw-note').value.trim() || null
+    })).filter(l => l.description && l.qty > 0);
+    if (!lines.length) return toast('أضف بنداً واحداً على الأقل بكمية', 'err');
+    if (!$('#tsw-recipient').value.trim()) return toast('اسم المستلم مطلوب', 'err');
+    try {
+      const r = await api('/api/site-stores', {method: 'POST', body: {
+        doc_date: $('#tsw-date').value, project_id: pid,
+        recipient: $('#tsw-recipient').value.trim(),
+        entity: $('#tsw-entity').value.trim() || null, lines}});
+      toast('تم حفظ المحضر ' + r.doc_no);
+      host.innerHTML = '';
+      await screenSiteStores();
+      printTashwin(r.id);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+async function printTashwin(id) {
+  let payload;
+  try { payload = await api('/api/site-stores/' + id); }
+  catch (e) { return toast(e.message, 'err'); }
+  const x = payload.doc, lines = x.lines || [];
+  const rows = lines.map((l, i) => `<tr>
+    <td>${i + 1}</td>
+    <td class="txt">${esc(l.item_name || l.description)}</td>
+    <td>${esc(l.uom || '')}</td>
+    <td>${bdi(fmt(l.qty, 3))}</td>
+    <td class="txt">${esc(l.notes || '')}</td>
+  </tr>`).join('');
+  const host = document.createElement('div');
+  host.className = 'print-sheet portrait';
+  host.innerHTML = `
+    <div class="ps-logo">
+      <img src="logo.png" alt="ALFAGR">
+      <div class="ps-co">شركة الفجر ميديكال<small>ALFAGR MEDICAL COMPANY — MEDICAL EQUIPMENT SUPPLY &amp; SUPPORT</small></div>
+    </div>
+    <hr class="ps-hr">
+    <div class="ps-h1">محضر تشوينات</div>
+    <div class="ps-line">التاريخ: <b>${bdi(fmtDate(x.doc_date))}</b></div>
+    <div class="ps-line">اسم المستلم: <b>${esc(x.recipient)}</b></div>
+    <div class="ps-line">الجهة المستلمه: <b>${esc(x.entity || x.project_name || '—')}</b></div>
+    <div class="ps-body">نحيط علم سيادتكم بأنه تم تشوين الأصناف التالية والخاصة ${esc(x.entity || x.project_name || '')}
+      بتاريخ ${bdi(fmtDate(x.doc_date))} ومحتواها كالآتي:-</div>
+    <table class="ps-table">
+      <thead><tr><th style="width:34px">م</th><th>البيان</th><th style="width:70px">الوحدة</th><th style="width:90px">الكمية</th><th style="width:130px">ملاحظات</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5">لا توجد بنود</td></tr>'}</tbody>
+    </table>
+    <div class="ps-sign">
+      <div>المستلم: ........................................</div>
+      <div>التوقيع: ........................................</div>
+    </div>
+    <div class="ps-stamp"><img src="logo.png" alt="ختم"></div>
+    <div class="ps-foot">
+      Add.: 7 Omar Toussoun Sphinx Sq., Al-Agouza - Post code 12655 · Tel/Fax: 33461396 ·
+      GSM: 01116116090 / 01224531921 · E-mail: info@alfagrmedical.com · www.alfagrmedical.com<br>
+      محضر رقم ${bdi(x.doc_no || '#' + x.id)} — ${esc(x.project_name || '')}
+    </div>
+    <div class="ps-actions">
+      <button class="btn" onclick="window.print()">طباعة / حفظ PDF</button>
+      <button class="btn ghost" onclick="this.closest('.print-sheet').remove()">إغلاق</button>
+    </div>`;
+  document.body.appendChild(host);
 }

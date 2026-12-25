@@ -491,4 +491,43 @@ BEGIN
   PERFORM close_entry(e, p_doc);
 END $$;
 
+
+-- ============================================================
+-- تشوينات الموقع (محضر تشوينات) — 2026-12-25
+-- ============================================================
+CREATE TABLE IF NOT EXISTS site_store_doc (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  doc_no      text,
+  doc_date    date NOT NULL,
+  project_id  int  NOT NULL REFERENCES project,
+  recipient   text NOT NULL,          -- اسم المستلم (المقاول المستلم)
+  entity      text,                   -- الجهة المستلمة (الموقع / المستشفى)
+  notes       text,
+  created_by  text,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS site_store_line (
+  id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  doc_id           bigint NOT NULL REFERENCES site_store_doc ON DELETE CASCADE,
+  item_code        text REFERENCES item,
+  description      text NOT NULL,
+  uom              text,
+  qty              numeric(18,3) NOT NULL CHECK (qty > 0),
+  unit_price       numeric(18,4) NOT NULL DEFAULT 0,
+  grn_document_id  bigint REFERENCES document,
+  notes            text,
+  sort_order       int NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS site_store_doc_project_idx ON site_store_doc(project_id, doc_date DESC);
+CREATE INDEX IF NOT EXISTS site_store_line_doc_idx ON site_store_line(doc_id);
+CREATE INDEX IF NOT EXISTS site_store_line_item_code_idx ON site_store_line(item_code);
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON site_store_doc, site_store_line TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE site_store_doc_id_seq, site_store_line_id_seq TO erp_api';
+  END IF;
+END $$;
+
 COMMIT;

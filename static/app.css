@@ -185,3 +185,20 @@ table.data td.num{font-variant-numeric:tabular-nums}
 .card.kpi.ok{border-color:var(--ok)}
 .card.kpi.bad{border-color:var(--danger)}
 .card.kpi.warn{border-color:var(--warn)}
+
+/* ---------- محضر تشوينات (طباعة A4 طولي) ---------- */
+@page portrait{size:A4 portrait;margin:12mm}
+.print-sheet.portrait{page:portrait}
+.print-sheet .ps-logo{display:flex;align-items:center;gap:10px;justify-content:center;margin-bottom:6px}
+.print-sheet .ps-logo img{width:64px;height:64px;object-fit:contain}
+.print-sheet .ps-co{font-size:15px;font-weight:700;color:#0b4f8a;line-height:1.2}
+.print-sheet .ps-co small{display:block;font-size:9.5px;color:#456;font-weight:600;letter-spacing:.5px}
+.print-sheet .ps-hr{border:0;border-top:2px solid #0b4f8a;margin:8px 0 14px}
+.print-sheet .ps-h1{text-align:center;font-size:17px;font-weight:700;text-decoration:underline;margin:6px 0 18px}
+.print-sheet .ps-line{font-size:12px;margin:5px 0;line-height:1.7}
+.print-sheet .ps-line b{color:#0b4f8a}
+.print-sheet .ps-body{font-size:11.5px;margin:12px 0;line-height:1.9}
+.print-sheet .ps-sign{display:flex;gap:60px;justify-content:flex-start;margin-top:34px;font-size:12px}
+.print-sheet .ps-stamp{margin-top:34px}
+.print-sheet .ps-stamp img{width:120px;opacity:.9}
+.print-sheet .ps-foot{margin-top:22px;border-top:1px solid #0b4f8a;padding-top:6px;font-size:9px;color:#334;text-align:center;line-height:1.7}

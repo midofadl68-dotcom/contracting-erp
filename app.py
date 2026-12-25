@@ -469,6 +469,21 @@ def stock_movements(item_code: str = "", warehouse_id: int | None = None,
         "  AND (%s::int IS NULL OR d.project_id=%s::int) "
         "ORDER BY d.doc_date DESC, d.id DESC LIMIT %s::int",
         [item_code, item_code, warehouse_id, warehouse_id, project_id, project_id, limit]).fetchall()
+    # تشوينات الموقع تظهر كحركة داخل (استلام موقع) في نفس الشاشة
+    if warehouse_id is None:
+        store = db.execute(
+            "SELECT s.id AS document_id, s.doc_no, 'TASHWIN' AS doc_type, s.doc_date, l.item_code, "
+            "  coalesce(i.name, l.description) AS item_name, coalesce(i.uom, l.uom) AS uom, "
+            "  NULL::int AS warehouse_id, 'تشوينات الموقع'::text AS warehouse_name, l.qty, l.unit_price, "
+            "  p.name AS project_name, l.qty AS signed_qty "
+            "FROM site_store_line l JOIN site_store_doc s ON s.id=l.doc_id "
+            "LEFT JOIN item i ON i.code=l.item_code LEFT JOIN project p ON p.id=s.project_id "
+            "WHERE (%s::text='' OR l.item_code=%s::text OR l.description ILIKE %s::text) "
+            "  AND (%s::int IS NULL OR s.project_id=%s::int) "
+            "ORDER BY s.doc_date DESC, s.id DESC LIMIT %s::int",
+            [item_code, item_code, f"%{item_code}%", project_id, project_id, limit]).fetchall()
+        rows = sorted(list(rows) + list(store),
+                      key=lambda r: (str(r["doc_date"]), r["document_id"]), reverse=True)[:limit]
     items = db.execute("SELECT code, name, uom FROM item ORDER BY name").fetchall()
     wh = db.execute("SELECT id, name FROM warehouse ORDER BY name").fetchall()
     return {"movements": rows, "items": items, "warehouses": wh}
