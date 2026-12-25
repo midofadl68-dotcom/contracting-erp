@@ -296,3 +296,36 @@ BEGIN
   PERFORM close_entry(e,p_doc);
 END $$;
 COMMIT;
+
+-- ============================================================
+-- مقايسة المشروع (BOQ) + أعمدة بنود المستخلص الحقيقية
+-- ============================================================
+BEGIN;
+CREATE TABLE IF NOT EXISTS boq_line (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  project_id   int NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  line_no      text,
+  description  text NOT NULL,
+  uom          text,
+  contract_qty numeric(18,3) NOT NULL DEFAULT 0,
+  unit_price   numeric(18,4) NOT NULL DEFAULT 0,
+  sort_order   int NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS boq_line_project_idx ON boq_line(project_id, sort_order);
+
+ALTER TABLE document_line ADD COLUMN IF NOT EXISTS boq_line_id bigint REFERENCES boq_line(id);
+ALTER TABLE document_line ADD COLUMN IF NOT EXISTS prev_pct    numeric(7,2);
+ALTER TABLE document_line ADD COLUMN IF NOT EXISTS cur_pct     numeric(7,2);
+ALTER TABLE document_line ADD COLUMN IF NOT EXISTS prev_qty    numeric(18,3);
+ALTER TABLE document_line ADD COLUMN IF NOT EXISTS cur_qty     numeric(18,3);
+ALTER TABLE document_line ADD COLUMN IF NOT EXISTS total_qty   numeric(18,3);
+ALTER TABLE document_line ADD COLUMN IF NOT EXISTS tashwinat   numeric(18,3);
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON boq_line TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE boq_line_id_seq TO erp_api';
+  END IF;
+END $$;
+COMMIT;

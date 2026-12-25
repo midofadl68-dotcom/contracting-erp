@@ -134,6 +134,13 @@ class Line(BaseModel):
     destination: Literal["stock", "site_direct"] | None = None
     source_line: int | None = None
     work_order_id: int | None = None
+    boq_line_id: int | None = None
+    prev_pct: Decimal | None = None
+    cur_pct: Decimal | None = None
+    prev_qty: Decimal | None = None
+    cur_qty: Decimal | None = None
+    total_qty: Decimal | None = None
+    tashwinat: Decimal | None = None
     # سطور القيد اليدوي (JV) فقط
     account_code: str | None = None
     debit: Decimal = Field(default=Decimal(0), ge=0)
@@ -378,8 +385,12 @@ def document_detail(doc_id: int, s=Session):
         raise HTTPException(403, "غير مصرح بعرض هذا المستند")
     lines = db.execute(
         "SELECT l.id, l.item_code, i.name AS item_name, i.uom, l.qty, l.unit_price, "
-        "  (l.qty * l.unit_price) AS line_total, l.account_code, l.debit, l.credit "
+        "  (l.qty * l.unit_price) AS line_total, l.account_code, l.debit, l.credit, "
+        "  l.boq_line_id, l.prev_pct, l.cur_pct, l.prev_qty, l.cur_qty, l.total_qty, l.tashwinat, "
+        "  b.line_no AS boq_line_no, b.description AS boq_description, b.uom AS boq_uom, "
+        "  b.contract_qty AS boq_contract_qty, b.unit_price AS boq_unit_price "
         "FROM document_line l LEFT JOIN item i ON i.code=l.item_code "
+        "LEFT JOIN boq_line b ON b.id=l.boq_line_id "
         "WHERE l.document_id=%s ORDER BY l.id", [doc_id]).fetchall()
     entries = db.execute(
         "SELECT id, entry_date, status, created_by, posted_by, posted_at "
@@ -487,6 +498,92 @@ def contract_checklist(project_id: int | None = None, s=Session):
         "FROM contract_checklist c LEFT JOIN contract_review r "
         "  ON r.item_code=c.code AND r.project_id=%s ORDER BY c.code", [project_id]).fetchall()
     return {"checklist": rows}
+
+class BoqIn(BaseModel):
+    id: int | None = None
+    project_id: int
+    line_no: str | None = Field(default=None, max_length=30)
+    description: str = Field(min_length=1, max_length=400)
+    uom: str | None = Field(default=None, max_length=20)
+    contract_qty: Decimal = Field(default=Decimal(0), ge=0)
+    unit_price: Decimal = Field(default=Decimal(0), ge=0)
+    sort_order: int = 0
+
+@app.get("/api/boq")
+def boq_list(project_id: int, s=Session):
+    """بنود مقايسة المشروع + ما نُفّذ فيها من المستخلصات المعتمدة/المرحّلة."""
+    db, _ = s
+    rows = db.execute(
+        "SELECT b.id, b.project_id, b.line_no, b.description, b.uom, b.contract_qty, b.unit_price, "
+        "  round(b.contract_qty*b.unit_price,2) AS contract_total, b.sort_order, "
+        "  coalesce((SELECT sum(l.cur_qty) FROM document_line l JOIN document d ON d.id=l.document_id "
+        "     WHERE l.boq_line_id=b.id AND d.status IN ('approved','posted') AND d.doc_type IN ('IPC','FINAL_IPC')),0) AS done_qty, "
+        "  coalesce((SELECT sum(l.qty*l.unit_price) FROM document_line l JOIN document d ON d.id=l.document_id "
+        "     WHERE l.boq_line_id=b.id AND d.status IN ('approved','posted') AND d.doc_type IN ('IPC','FINAL_IPC')),0) AS done_amount "
+        "FROM boq_line b WHERE b.project_id=%s ORDER BY b.sort_order, b.id", [project_id]).fetchall()
+    total = sum(float(r["contract_total"] or 0) for r in rows)
+    return {"lines": rows, "total": total}
+
+@app.post("/api/boq")
+def boq_save(b: BoqIn, s=Session):
+    db, user = s
+    require_writer(user)
+    if b.id:
+        db.execute("UPDATE boq_line SET line_no=%s, description=%s, uom=%s, contract_qty=%s, "
+                   "unit_price=%s, sort_order=%s WHERE id=%s AND project_id=%s",
+                   [clean(b.line_no), b.description.strip(), clean(b.uom), b.contract_qty,
+                    b.unit_price, b.sort_order, b.id, b.project_id])
+        return {"id": b.id}
+    row = db.execute(
+        "INSERT INTO boq_line(project_id,line_no,description,uom,contract_qty,unit_price,sort_order) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+        [b.project_id, clean(b.line_no), b.description.strip(), clean(b.uom), b.contract_qty,
+         b.unit_price, b.sort_order]).fetchone()
+    return {"id": row["id"]}
+
+@app.delete("/api/boq/{boq_id}")
+def boq_delete(boq_id: int, s=Session):
+    db, user = s
+    require_writer(user)
+    used = db.execute("SELECT 1 FROM document_line WHERE boq_line_id=%s LIMIT 1", [boq_id]).fetchone()
+    if used:
+        raise HTTPException(409, "البند مستخدم في مستخلص — لا يمكن حذفه")
+    db.execute("DELETE FROM boq_line WHERE id=%s", [boq_id])
+    return {"ok": True}
+
+class BoqImport(BaseModel):
+    project_id: int
+    csv: str
+
+@app.post("/api/boq/import")
+def boq_import(body: BoqImport, s=Session):
+    """استيراد مقايسة من CSV: line_no,description,uom,contract_qty,unit_price"""
+    db, user = s
+    require_writer(user)
+    import csv as _csv
+    import io as _io
+    reader = _csv.reader(_io.StringIO(body.csv))
+    added = 0
+    order = db.execute("SELECT coalesce(max(sort_order),0) AS m FROM boq_line WHERE project_id=%s",
+                       [body.project_id]).fetchone()["m"]
+    for i, row in enumerate(reader):
+        if not row or len(row) < 4:
+            continue
+        head = row[0].strip().lower()
+        if i == 0 and head in ("line_no", "كود", "م", "code"):
+            continue
+        line_no, desc, uom = row[0].strip(), row[1].strip(), row[2].strip()
+        try:
+            qty = Decimal(row[3].strip() or 0)
+            price = Decimal(row[4].strip() or 0) if len(row) > 4 else Decimal(0)
+        except Exception:
+            continue
+        order += 10
+        db.execute("INSERT INTO boq_line(project_id,line_no,description,uom,contract_qty,unit_price,sort_order) "
+                   "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                   [body.project_id, line_no, desc, uom, qty, price, order])
+        added += 1
+    return {"added": added}
 
 @app.get("/api/deduction-types")
 def deduction_types(s=Session):

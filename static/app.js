@@ -177,6 +177,7 @@ function route() {
     if (a === 'new') return screenDocForm(null, b);
     if (a === 'purchasing') return screenPurchasing(b || 'PR');
     if (a === 'stock') return screenStock(b || 'balances');
+    if (a === 'projects' && b) return screenBoq(b);
     if (a === 'projects') return screenProjects();
     if (a === 'master') return screenMaster(b || 'parties');
     if (a === 'reports') return screenReports();
@@ -356,6 +357,7 @@ async function screenDocDetail(id) {
     <div class="btn-row">
       ${canApprove ? `<button class="btn sm" id="act-approve">${ico.check} اعتماد</button>` : ''}
       ${canPost ? `<button class="btn sm" id="act-post">${ico.post} ترحيل</button>` : ''}
+      ${['IPC','FINAL_IPC'].includes(x.doc_type) ? `<button class="btn sm soft" id="act-print">طباعة المستخلص</button>` : ''}
       ${x.doc_type === 'PO' ? `<button class="btn sm soft" id="act-grn">${ico.box} إنشاء استلام</button>` : ''}
       ${x.doc_type === 'GRN' ? `<button class="btn sm soft" id="act-inv">${ico.docs} إنشاء فاتورة مورد</button>` : ''}
     </div>`,
@@ -439,6 +441,7 @@ async function screenDocDetail(id) {
     W = null;
     location.hash = '#/new/' + target;
   };
+  if ($('#act-print')) $('#act-print').onclick = () => printIpc(d, x);
   if ($('#act-grn')) $('#act-grn').onclick = () => makeFrom('GRN', lines);
   if ($('#act-inv')) $('#act-inv').onclick = () => makeFrom('SUP_INV', lines);
   if (canPost) $('#act-post').onclick = async () => {
@@ -533,6 +536,7 @@ function stepBar() {
 
 function wizardCanNext() {
   if (W.step === 1) return !!W.type;
+  if (W.step === 3 && W.lines && W.lines.some(l => l.boq_line_id)) return W.lines.some(l => +l.qty > 0);
   if (W.step === 2) {
     const m = DOC_META[W.type];
     if (m.amount && !(+W.header.amount > 0)) return false;
@@ -609,7 +613,15 @@ function renderWizard() {
           <input type="number" min="0.01" step="0.01" id="h-amount" value="${esc(W.header.amount)}" placeholder="0.00"></label>` : ''}
       </div></div>`;
   } else if (W.step === 3) {
-    const rows = W.lines.map((l, i) => m.lines === 'jv' ? `
+    const rows = W.lines.map((l, i) => l.boq_line_id ? `
+      <tr>
+        <td>${esc(l.description)}${l.uom ? ` <span class="tag">${esc(l.uom)}</span>` : ''}</td>
+        <td class="num">${bdi(fmt(l.contract_qty))}</td>
+        <td class="num">${bdi(fmt(l.prev_qty || 0))}</td>
+        <td class="num"><input type="number" min="0" step="0.001" style="width:110px" data-f="qty" data-i="${i}" value="${esc(l.qty)}"></td>
+        <td class="num">${bdi(fmt(l.unit_price))}</td>
+        <td class="num">${bdi(fmt((+l.qty || 0) * (+l.unit_price || 0)))}</td>
+      </tr>` : m.lines === 'jv' ? `
       <div class="card pad" style="margin-bottom:8px" data-row="${i}">
         <label class="field"><span>الحساب</span><select data-f="account_code" data-i="${i}">
           ${(S.look.accounts || []).map(a => `<option value="${esc(a.code)}" ${l.account_code === a.code ? 'selected' : ''}>${esc(a.code)} — ${esc(a.name)}</option>`).join('')}</select></label>
@@ -633,11 +645,14 @@ function renderWizard() {
         ${W.lines.length > 1 ? `<button class="btn sm ghost" data-del="${i}">حذف البند</button>` : ''}
       </div>`).join('');
     const total = m.lines === 'jv' ? null : W.lines.reduce((s, l) => s + (+l.qty || 0) * (+l.unit_price || 0), 0);
+    const boqMode = W.lines.some(l => l.boq_line_id);
     body = `<div class="card pad">
-      <div class="section-title" style="margin-top:0">البنود</div>
-      ${rows}
+      <div class="section-title" style="margin-top:0">${boqMode ? 'بيان الأعمال (من المقايسة)' : 'البنود'}</div>
+      ${boqMode ? `<div class="table-wrap"><table class="data">
+        <thead><tr><th>بيان البند</th><th>الكمية التعاقدية</th><th>المنفذ سابقًا</th><th>المنفذ حاليًا</th><th>سعر الوحدة</th><th>القيمة الحالية</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : rows}
       <div class="btn-row">
-        <button class="btn soft" id="addline">${ico.plus} إضافة بند</button>
+        ${boqMode ? '' : `<button class="btn soft" id="addline">${ico.plus} إضافة بند</button>`}
         ${total != null ? `<span class="tag" style="margin-inline-start:auto">الإجمالي: <b>${bdi(fmt(total))}</b></span>` : ''}
       </div></div>
       ${m.deductions ? deductionCard(total) : ''}`;
@@ -692,7 +707,7 @@ function renderWizard() {
       W.lines[i][f] = el.value; saveDraft();
     });
     $$('#wizard [data-del]').forEach(b => b.onclick = () => { W.lines.splice(+b.dataset.del, 1); renderWizard(); });
-    $('#addline').onclick = () => {
+    if ($('#addline')) $('#addline').onclick = () => {
       W.lines.push(DOC_META[W.type].lines === 'jv' ? {account_code: '', debit: '', credit: ''} : {item_code: '', qty: 1, unit_price: ''});
       renderWizard();
     };
@@ -702,7 +717,21 @@ function renderWizard() {
     });
   }
   $('#w-back').onclick = () => { W.step--; renderWizard(); };
-  const nx = $('#w-next'); if (nx) nx.onclick = () => {
+  const nx = $('#w-next'); if (nx) nx.onclick = async () => {
+    if (W.step === 2 && ['IPC', 'FINAL_IPC'].includes(W.type) && W.header.project_id && !W.boqLoaded) {
+      try {
+        const b = await api('/api/boq?project_id=' + W.header.project_id);
+        const lines = (b.lines || []).filter(x => +x.contract_qty > 0 || +x.done_qty > 0);
+        if (lines.length) {
+          W.lines = lines.map(x => ({
+            boq_line_id: x.id, description: x.description, uom: x.uom,
+            contract_qty: +x.contract_qty, unit_price: +x.unit_price,
+            prev_qty: +x.done_qty, qty: '', item_code: null
+          }));
+        }
+        W.boqLoaded = true;
+      } catch (e) { toast('تعذر تحميل المقايسة: ' + e.message, 'err'); }
+    }
     if (W.step === 3) {
       const jv = DOC_META[W.type].lines === 'jv';
       const keep = W.lines.filter(l => jv ? ((+l.debit > 0) || (+l.credit > 0)) : ((+l.qty > 0) && (+l.unit_price > 0)));
@@ -739,6 +768,14 @@ async function saveWizard() {
       const row = {item_code: l.item_code || (S.look.items || [])[0]?.code, qty: +(l.qty || 1), unit_price: +(l.unit_price || 0), project_id: body.project_id};
       if (m.warehouse) row.warehouse_id = +(l.warehouse_id || (S.look.warehouses || [])[0]?.id || 0) || null;
       if (l.source_line) row.source_line = +l.source_line;
+      if (l.boq_line_id) {
+        row.boq_line_id = +l.boq_line_id;
+        row.cur_qty = +l.qty || 0;
+        row.prev_qty = +l.prev_qty || 0;
+        row.total_qty = (+l.prev_qty || 0) + (+l.qty || 0);
+        row.prev_pct = +l.contract_qty ? Math.round(((+l.prev_qty || 0) / +l.contract_qty) * 10000) / 100 : 0;
+        row.cur_pct = +l.contract_qty ? Math.round((((+l.prev_qty || 0) + (+l.qty || 0)) / +l.contract_qty) * 10000) / 100 : 0;
+      }
       body.lines.push(row);
     }
   });
@@ -1297,4 +1334,192 @@ async function screenStock(kind) {
   $('#s-q').oninput = e => { stState.q = e.target.value; draw(); };
   $('#s-wh').onchange = e => { stState.wh = e.target.value; draw(); };
   draw();
+}
+
+
+/* ============================================================
+   مقايسة المشروع (BOQ)
+   ============================================================ */
+async function screenBoq(pid) {
+  const projects = await api('/projects');
+  const p = (projects || []).find(x => String(x.id) === String(pid));
+  shell('projects', `
+    <div class="title"><a href="#/projects" class="btn sm ghost">${ico.back} رجوع</a>
+      <span>مقايسة المشروع — ${esc(p?.name || '')}</span></div>
+    <div class="btn-row">
+      <button class="btn sm" id="boq-add">${ico.plus} بند جديد</button>
+      <button class="btn sm soft" id="boq-import">استيراد CSV</button>
+    </div>`,
+    `<div class="card pad" style="margin-bottom:10px">
+      <div class="btn-row"><span class="tag">قيمة العقد: <b>${bdi(fmt(p?.contract_value || 0))}</b></span>
+      <span class="tag" id="boq-total">إجمالي المقايسة: —</span></div>
+    </div>
+    <div id="boq-list"><div class="card pad"><div class="skeleton"></div></div></div>`);
+
+  const draw = async () => {
+    const d = await api('/api/boq?project_id=' + pid);
+    const lines = d.lines || [];
+    const t = $('#boq-total');
+    if (t) t.innerHTML = `إجمالي المقايسة: <b>${bdi(fmt(d.total || 0))}</b>` +
+      (p && +p.contract_value ? ` <span class="tag">${((+d.total / +p.contract_value) * 100).toFixed(1)}% من العقد</span>` : '');
+    if (!lines.length) {
+      $('#boq-list').innerHTML = emptyState('لا توجد بنود مقايسة', 'أضف بندًا أو استورد ملف CSV');
+      return;
+    }
+    $('#boq-list').innerHTML = `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>م</th><th>بيان البند</th><th class="hide-sm">الوحدة</th><th>الكمية</th><th class="hide-sm">سعر الوحدة</th><th>الإجمالي</th><th class="hide-sm">المنفذ</th><th></th></tr></thead>
+      <tbody>${lines.map(l => `<tr>
+        <td>${bdi(l.line_no || '—')}</td>
+        <td>${esc(l.description)}</td>
+        <td class="hide-sm">${esc(l.uom || '—')}</td>
+        <td class="num">${bdi(fmt(l.contract_qty))}</td>
+        <td class="hide-sm num">${bdi(fmt(l.unit_price))}</td>
+        <td class="num">${bdi(fmt(l.contract_total))}</td>
+        <td class="hide-sm num">${+l.done_qty ? bdi(fmt(l.done_qty)) : '—'}</td>
+        <td><button class="btn sm ghost" data-boqedit="${l.id}">تعديل</button></td>
+      </tr>`).join('')}</tbody></table></div>`;
+    $$('[data-boqedit]').forEach(b => b.onclick = () => boqSheet(pid, lines.find(x => String(x.id) === b.dataset.boqedit)));
+  };
+
+  $('#boq-add').onclick = () => boqSheet(pid, null);
+  $('#boq-import').onclick = () => boqImportSheet(pid);
+  await draw();
+}
+
+function boqSheet(pid, line) {
+  const host = document.createElement('div');
+  host.className = 'sheet';
+  host.innerHTML = `<form class="inner" id="boqsheet">
+    <div class="section-title" style="margin-top:0">${line ? 'تعديل بند مقايسة' : 'بند مقايسة جديد'}</div>
+    <div class="field-row">
+      <label class="field"><span>رقم البند</span><input name="line_no" value="${esc(line?.line_no || '')}"></label>
+      <label class="field"><span>الوحدة</span><input name="uom" value="${esc(line?.uom || '')}"></label>
+    </div>
+    <label class="field"><span>بيان البند *</span><input name="description" required value="${esc(line?.description || '')}"></label>
+    <div class="field-row">
+      <label class="field"><span>الكمية التعاقدية</span><input type="number" step="0.001" min="0" name="contract_qty" value="${esc(line?.contract_qty ?? 0)}"></label>
+      <label class="field"><span>سعر الوحدة</span><input type="number" step="0.01" min="0" name="unit_price" value="${esc(line?.unit_price ?? 0)}"></label>
+    </div>
+    <label class="field"><span>الترتيب</span><input type="number" name="sort_order" value="${esc(line?.sort_order ?? 10)}"></label>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button type="button" class="btn ghost" id="boq-cancel">إلغاء</button>
+      <button class="btn" type="submit">حفظ</button>
+    </div></form>`;
+  document.body.appendChild(host);
+  host.querySelector('#boq-cancel').onclick = () => host.remove();
+  host.querySelector('#boqsheet').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api('/api/boq', {method: 'POST', body: {
+        id: line?.id || null, project_id: +pid, line_no: f.line_no.value.trim() || null,
+        description: f.description.value.trim(), uom: f.uom.value.trim() || null,
+        contract_qty: +f.contract_qty.value || 0, unit_price: +f.unit_price.value || 0,
+        sort_order: +f.sort_order.value || 0
+      }});
+      host.remove(); toast('تم الحفظ'); screenBoq(pid);
+    } catch (e2) { toast(e2.message, 'err'); }
+  };
+}
+
+function boqImportSheet(pid) {
+  const host = document.createElement('div');
+  host.className = 'sheet';
+  host.innerHTML = `<div class="inner">
+    <div class="section-title" style="margin-top:0">استيراد مقايسة من CSV</div>
+    <div class="alert info">الترتيب: رقم البند، البيان، الوحدة، الكمية، سعر الوحدة (سطر لكل بند).</div>
+    <label class="field"><span>الصق محتوى CSV</span><textarea name="csv" rows="8"></textarea></label>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button type="button" class="btn ghost" id="imp-cancel">إلغاء</button>
+      <button class="btn" id="imp-save">استيراد</button>
+    </div></div>`;
+  document.body.appendChild(host);
+  host.querySelector('#imp-cancel').onclick = () => host.remove();
+  host.querySelector('#imp-save').onclick = async () => {
+    try {
+      const r = await api('/api/boq/import', {method: 'POST', body: {project_id: +pid, csv: host.querySelector('[name=csv]').value}});
+      host.remove(); toast('تم استيراد ' + r.added + ' بند'); screenBoq(pid);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+
+/* ============================================================
+   طباعة المستخلص — ورقة A4 بنفس هيكل المستخلص الورقي
+   ============================================================ */
+function printIpc(d, x) {
+  const lines = d.lines || [];
+  const deds = d.deductions || [];
+  const gross = lines.reduce((s, l) => s + (+l.qty || 0) * (+l.unit_price || 0), 0);
+  const dedTotal = deds.reduce((s, l) => s + (+l.cur_amount || 0), 0);
+  const prevGross = lines.reduce((s, l) => s + (+l.prev_qty || 0) * (+l.unit_price || 0), 0);
+  const net = gross - dedTotal;
+
+  const itemRows = lines.map((l, i) => `<tr>
+    <td>${i + 1}</td>
+    <td class="txt">${esc(l.boq_description || l.item_name || l.item_code || '—')}</td>
+    <td>${esc(l.boq_uom || l.uom || '')}</td>
+    <td>${bdi(fmt(l.boq_contract_qty || ''))}</td>
+    <td>${bdi(fmt(l.boq_unit_price || l.unit_price))}</td>
+    <td>${bdi(fmt((+l.boq_contract_qty || 0) * (+l.boq_unit_price || +l.unit_price || 0)))}</td>
+    <td>${l.prev_pct != null ? bdi(l.prev_pct) + '%' : '—'}</td>
+    <td>${l.cur_pct != null ? bdi(l.cur_pct) + '%' : '—'}</td>
+    <td>${l.prev_qty != null ? bdi(fmt(l.prev_qty)) : '—'}</td>
+    <td>${l.cur_qty != null ? bdi(fmt(l.cur_qty)) : bdi(fmt(l.qty))}</td>
+    <td>${l.total_qty != null ? bdi(fmt(l.total_qty)) : '—'}</td>
+    <td>${l.tashwinat != null ? bdi(fmt(l.tashwinat)) : '—'}</td>
+    <td>${bdi(fmt((+l.prev_qty || 0) * (+l.unit_price || 0)))}</td>
+    <td>${bdi(fmt((+l.qty || 0) * (+l.unit_price || 0)))}</td>
+    <td>${bdi(fmt((+l.prev_qty || 0) * (+l.unit_price || 0) + (+l.qty || 0) * (+l.unit_price || 0)))}</td>
+  </tr>`).join('');
+
+  const dedRows = deds.map(t => `<tr>
+    <td class="txt">${esc(t.type_name)}</td>
+    <td>${t.calc === 'percent' ? bdi(t.rate) + '%' : 'مبلغ ثابت'}</td>
+    <td>${+t.prev_amount ? bdi(fmt(t.prev_amount)) : '—'}</td>
+    <td>${+t.cur_amount ? bdi(fmt(t.cur_amount)) : '—'}</td>
+    <td>${+t.total_amount ? bdi(fmt(t.total_amount)) : '—'}</td>
+  </tr>`).join('');
+
+  const host = document.createElement('div');
+  host.className = 'print-sheet';
+  host.innerHTML = `
+    <div class="ps-head">
+      <div>
+        <div class="ps-title">مستخلص ${esc(DOC_LABEL[x.doc_type] || '')} — ${bdi(x.doc_no)}</div>
+        <div class="ps-sub">${esc(x.project_name || '')}</div>
+        <div class="ps-sub">${esc(x.party_name || '')}</div>
+      </div>
+      <div class="ps-meta">
+        <div>التاريخ: ${bdi(fmtDate(x.doc_date))}</div>
+        <div>الفترة: حتى ${bdi(fmtDate(x.doc_date))}</div>
+        <div>الحالة: ${esc(DOC_STATUS[x.status] || x.status)}</div>
+      </div>
+    </div>
+    <table class="ps-table">
+      <thead><tr>
+        <th>م</th><th>بيان البند</th><th>الوحدة</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th>
+        <th>نسبة سابقة</th><th>نسبة حالية</th><th>منفذ سابق</th><th>منفذ حالي</th><th>منفذ إجمالي</th>
+        <th>التشوينات</th><th>إجمالي سابق</th><th>إجمالي حالي</th><th>إجمالي كلي</th>
+      </tr></thead>
+      <tbody>${itemRows || '<tr><td colspan="15">لا توجد بنود</td></tr>'}
+        <tr class="ps-total"><td colspan="12">إجمالي المستخلص</td>
+          <td>${bdi(fmt(prevGross))}</td><td>${bdi(fmt(gross))}</td><td>${bdi(fmt(prevGross + gross))}</td></tr>
+      </tbody>
+    </table>
+    <table class="ps-table" style="margin-top:10px">
+      <thead><tr><th>الاستقطاعات</th><th>النسبة</th><th>سابق</th><th>حالي</th><th>كلي</th></tr></thead>
+      <tbody>${dedRows || '<tr><td colspan="5">لا توجد استقطاعات</td></tr>'}
+        <tr class="ps-total"><td colspan="2">إجمالي الاستقطاعات</td>
+          <td>${bdi(fmt(deds.reduce((s, t) => s + (+t.prev_amount || 0), 0)))}</td>
+          <td>${bdi(fmt(dedTotal))}</td>
+          <td>${bdi(fmt(deds.reduce((s, t) => s + (+t.total_amount || 0), 0)))}</td></tr>
+      </tbody>
+    </table>
+    <div class="ps-net">صافي المستحق: <b>${bdi(fmt(net))}</b> ج.م</div>
+    <div class="ps-actions">
+      <button class="btn" onclick="window.print()">طباعة / حفظ PDF</button>
+      <button class="btn ghost" onclick="this.closest('.print-sheet').remove()">إغلاق</button>
+    </div>`;
+  document.body.appendChild(host);
 }

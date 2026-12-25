@@ -158,3 +158,25 @@ table.data td.num{font-variant-numeric:tabular-nums}
   .docs-table td .chip-inline{display:inline-block;margin-top:4px}
   .docs-table th:last-child,.docs-table td:last-child{display:none}
 }
+
+/* ورقة طباعة المستخلص */
+.print-sheet{position:fixed;inset:0;z-index:60;background:#fff;overflow:auto;padding:18px 22px;color:#111;
+  font-family:'Cairo',system-ui,sans-serif;font-size:11px}
+.print-sheet .ps-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;
+  border-bottom:2px solid #0b4f8a;padding-bottom:8px;margin-bottom:10px}
+.print-sheet .ps-title{font-size:16px;font-weight:700;color:#0b4f8a}
+.print-sheet .ps-sub{font-size:11.5px;color:#333;margin-top:2px}
+.print-sheet .ps-meta{font-size:11px;color:#333;text-align:left;line-height:1.7}
+.print-sheet .ps-table{width:100%;border-collapse:collapse;font-size:10.5px}
+.print-sheet .ps-table th{background:#eaf2f9;border:1px solid #9db9d0;padding:4px 3px;font-weight:700;white-space:nowrap}
+.print-sheet .ps-table td{border:1px solid #c9d6e2;padding:3px;text-align:center;white-space:nowrap}
+.print-sheet .ps-table td.txt{text-align:right;white-space:normal;min-width:180px}
+.print-sheet .ps-total td{background:#f4f8fb;font-weight:700}
+.print-sheet .ps-net{margin-top:12px;font-size:14px;font-weight:700;text-align:left;color:#0b4f8a}
+.print-sheet .ps-actions{margin:16px 0;display:flex;gap:8px;justify-content:flex-end}
+@media print{
+  body > *:not(.print-sheet){display:none !important}
+  .print-sheet{position:static;padding:0}
+  .print-sheet .ps-actions{display:none}
+  @page{size:A4 landscape;margin:10mm}
+}
