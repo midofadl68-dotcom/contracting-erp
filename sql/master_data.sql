@@ -884,6 +884,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
     EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON backup, file_blob TO erp_api';
     EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE backup_id_seq, file_blob_id_seq TO erp_api';
+    EXECUTE 'GRANT DELETE ON stock_balance TO erp_api';
   END IF;
 END $$;
 
