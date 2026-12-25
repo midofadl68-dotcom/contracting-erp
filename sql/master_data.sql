@@ -852,4 +852,39 @@ BEGIN
   END IF;
 END $$;
 
+
+-- ============================================================
+-- المتانة: نسخ احتياطية ومرفقات داخل قاعدة البيانات (Render بلا قرص دائم)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS backup (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind        text NOT NULL DEFAULT 'manual' CHECK (kind IN ('manual', 'nightly', 'predeploy')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  created_by  text,
+  size_bytes  bigint NOT NULL DEFAULT 0,
+  table_count int NOT NULL DEFAULT 0,
+  row_count   bigint NOT NULL DEFAULT 0,
+  note        text,
+  content     bytea NOT NULL
+);
+CREATE INDEX IF NOT EXISTS backup_created_idx ON backup(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS file_blob (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  filename    text NOT NULL,
+  mime_type   text,
+  size_bytes  bigint NOT NULL,
+  uploaded_at timestamptz NOT NULL DEFAULT now(),
+  uploaded_by text,
+  content     bytea NOT NULL
+);
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON backup, file_blob TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE backup_id_seq, file_blob_id_seq TO erp_api';
+  END IF;
+END $$;
+
 COMMIT;

@@ -1129,6 +1129,26 @@ async function screenUsers() {
 /* ============================================================
    الإعدادات
    ============================================================ */
+async function loadBackups() {
+  try {
+    const d = await api('/api/backups');
+    const rows = d.backups || [];
+    $('#bak-list').innerHTML = rows.length ? `<div class="table-wrap"><table class="data docs-table">
+      <thead><tr><th>التاريخ</th><th>النوع</th><th>الحجم</th><th class="hide-sm">جداول</th><th class="hide-sm">صفوف</th><th></th></tr></thead>
+      <tbody>${rows.map(b => `<tr>
+        <td>${bdi(dt(b.created_at))}</td>
+        <td>${b.kind === 'manual' ? 'يدوية' : b.kind === 'nightly' ? 'تلقائية' : esc(b.kind)}</td>
+        <td class="num">${bdi((b.size_bytes / 1024).toFixed(0))} ك.ب</td>
+        <td class="num hide-sm">${b.table_count}</td>
+        <td class="num hide-sm">${b.row_count}</td>
+        <td><a class="btn sm soft" href="/api/backups/${b.id}/download">تنزيل</a></td>
+      </tr>`).join('')}</tbody></table></div>
+      <div class="tag" style="margin-top:6px">${esc(d.storage)} — يُحفظ آخر ${d.keep} نسخة.</div>`
+      : `<div class="tag">لا توجد نسخ بعد — اضغط «نسخة احتياطية الآن».</div>`;
+    if (d.auto_created) toast('أُنشئت نسخة تلقائية لهذا اليوم');
+  } catch (e) { $('#bak-list').innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+}
+
 function screenSettings() {
   shell('settings', `<div class="title">الإعدادات <small>الحساب والنظام</small></div>`, `
     <div class="card pad">
@@ -1150,6 +1170,14 @@ function screenSettings() {
       </div>
     </div>
     <div class="card pad" style="margin-top:12px">
+      <div class="section-title" style="margin-top:0">النسخ الاحتياطي</div>
+      <div class="tag">النسخ تُحفظ داخل قاعدة البيانات نفسها، فتبقى بعد أي إعادة نشر أو إعادة تشغيل للخدمة.</div>
+      <div id="bak-list" style="margin-top:8px"><div class="skeleton"></div></div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn" id="bak-new">نسخة احتياطية الآن</button>
+      </div>
+    </div>
+    <div class="card pad" style="margin-top:12px">
       <div class="section-title" style="margin-top:0">عن النظام</div>
       <ul class="list-plain">
         <li><span>الشركة</span><b>ALFAGR Medical</b></li>
@@ -1159,6 +1187,16 @@ function screenSettings() {
     </div>`);
   $('#set-logout').onclick = logout;
   loadDeductionTypes();
+  if ($('#bak-list')) {
+    loadBackups();
+    $('#bak-new').onclick = async () => {
+      try {
+        const r = await api('/api/backup', {method: 'POST', body: {note: 'نسخة يدوية'}});
+        toast('تم إنشاء نسخة — ' + (r.size_bytes / 1024).toFixed(0) + ' كيلوبايت');
+        loadBackups();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  }
 }
 
 async function loadDeductionTypes() {
