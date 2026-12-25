@@ -1,0 +1,191 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>المقاولات</title><link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#1d80aa">
+<style>
+header{text-align:center}header img{width:150px;background:#fff;border-radius:10px;padding:8px}
+:root{color-scheme:light dark}
+body{font:16px/1.6 Tahoma,sans-serif;margin:0 auto;max-width:520px;padding:16px}
+input,select,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;margin:4px 0;border-radius:6px;border:1px solid #8886}
+textarea{resize:vertical}
+button{background:#1d80aa;color:#fff;border:0}
+button.ghost{background:transparent;color:#1d80aa;border:1px solid #1d80aa}
+article{border:1px solid #8886;border-radius:8px;padding:10px;margin:8px 0}
+article .sub{color:#666;font-size:14px}
+article .sub bdi{white-space:nowrap}
+article button.sm{width:auto;padding:4px 12px;margin-top:6px;font-size:14px}
+#msg{color:#c2410c}#msg[data-kind=ok]{color:#15803d}
+nav{display:flex;gap:6px;margin:8px 0}
+nav button{background:transparent;color:inherit;border:1px solid #8886}
+nav button.on{background:#1d80aa;color:#fff;border-color:#1d80aa}
+#md-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+#md-tabs button{width:auto;padding:6px 12px;font-size:14px;background:transparent;color:inherit;border:1px solid #8886}
+#md-tabs button.on{background:#1d80aa;color:#fff;border-color:#1d80aa}
+label{display:block;margin:6px 0;font-size:14px;color:#555}
+form .row{display:flex;gap:8px}
+form .row button{margin-top:8px}
+</style></head><body>
+<header><img src="logo.png" alt="ALFAGR Medical"><h2>نظام المقاولات</h2></header><p id="msg" role="status"></p>
+<form id="login"><input name="u" placeholder="اسم المستخدم" autocomplete="username" required>
+<input name="p" type="password" placeholder="كلمة المرور" autocomplete="current-password" required><button>دخول</button></form>
+<div id="app" hidden>
+<nav id="tabs"><button data-tab="docs" class="on">المستندات</button><button data-tab="master">البيانات الأساسية</button></nav>
+<section id="tab-docs">
+<form id="pr" hidden><h3>طلب شراء للموقع</h3><select name="project" required></select><select name="item" required></select>
+<input name="qty" type="number" min="0.001" step="0.001" placeholder="الكمية" required><button>إرسال للاعتماد</button></form>
+<h3>في انتظار الاعتماد</h3><div id="list"></div></section>
+<section id="tab-master" hidden>
+<div id="md-tabs"></div>
+<button id="md-add" hidden>+ إضافة جديد</button>
+<form id="md-form" hidden></form>
+<div id="md-list"></div>
+</section>
+<button id="out" class="ghost">خروج</button></div>
+<script>
+const $=s=>document.querySelector(s);
+let token=sessionStorage.getItem('t'),role,canEdit=false,look={};
+let mdKind='parties',mdEditing=null,mdRows=[];
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const bdi=v=>`<bdi>${esc(v)}</bdi>`;
+async function api(url,body,method){
+  let r;
+  try{r=await fetch(url,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json',...(token&&{Authorization:'Bearer '+token})},body:body&&JSON.stringify(body)})}
+  catch{throw Error('لا يوجد اتصال بالسيرفر')}
+  const d=await r.json().catch(()=>({}));
+  if(r.status===401)show(false);
+  if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'تعذر تنفيذ العملية');
+  return d;
+}
+const note=(m,ok)=>{const el=$('#msg');el.textContent=m;el.dataset.kind=ok?'ok':'err'};
+const run=f=>async e=>{if(e&&e.preventDefault)e.preventDefault();note('');try{await f(e)}catch(x){note(x.message,false)}};
+function show(on){$('#app').hidden=!on;$('#login').hidden=on;if(!on){token=null;sessionStorage.clear()}}
+
+/* ===== البيانات الأساسية ===== */
+const KINDS=[['client','عميل'],['supplier','مورد'],['subcontractor','مقاول باطن'],['bank','بنك'],['employee','موظف']];
+const VATS=[['standard_14','ض.ق.م 14%'],['transitional','انتقالي'],['exempt','معفى']];
+const kindName=k=>(KINDS.find(x=>x[0]===k)||[k,k])[1];
+const MD={
+ parties:{title:'العملاء والموردون',path:'/parties',key:'id',
+  fields:[{n:'kind',l:'النوع',t:'select',r:1,o:()=>KINDS},
+          {n:'name',l:'الاسم',r:1},{n:'tax_id',l:'الرقم الضريبي'},
+          {n:'phone',l:'الهاتف'},{n:'email',l:'البريد الإلكتروني',t:'email'},
+          {n:'address',l:'العنوان',t:'textarea'}],
+  label:r=>`${kindName(r.kind)} — ${esc(r.name)}`,
+  sub:r=>[r.phone&&bdi(r.phone),r.email&&bdi(r.email),r.tax_id&&('الرقم الضريبي: '+bdi(r.tax_id))]
+         .filter(Boolean).join(' • ')},
+ projects:{title:'المشروعات',path:'/projects',key:'id',
+  fields:[{n:'code',l:'الكود',r:1},{n:'name',l:'اسم المشروع',r:1},
+          {n:'client_id',l:'العميل',t:'select',r:1,o:()=>(look.clients||[]).map(c=>[c.id,c.name])},
+          {n:'contract_value',l:'قيمة العقد',t:'number',r:1,step:'0.01',min:'0'},
+          {n:'contract_date',l:'تاريخ العقد',t:'date',r:1},
+          {n:'vat_regime',l:'النظام الضريبي',t:'select',r:1,o:()=>VATS},
+          {n:'retention_pct',l:'نسبة المحتجزات %',t:'number',step:'0.01',min:'0',max:'100'},
+          {n:'tashwin_pct',l:'نسبة التشوينات %',t:'number',step:'0.01',min:'0',max:'100'},
+          {n:'site_location',l:'موقع العمل'}],
+  label:r=>`${bdi(r.code)} — ${esc(r.name)}`,
+  sub:r=>[r.client_name&&'العميل: '+esc(r.client_name),'القيمة: '+bdi(r.contract_value),
+          r.site_location&&esc(r.site_location),
+          r.contract_status==='approved'?'العقد معتمد':'العقد تحت المراجعة'].filter(Boolean).join(' • ')},
+ items:{title:'الأصناف',path:'/items',key:'code',
+  fields:[{n:'code',l:'الكود',r:1},{n:'name',l:'الاسم',r:1},{n:'uom',l:'وحدة القياس',r:1},
+          {n:'category',l:'المجموعة',list:'categories'},
+          {n:'stock_account',l:'حساب المخزون',t:'select',empty:1,
+           o:()=>(look.inventory_accounts||[]).map(a=>[a.code,a.code+' — '+a.name])}],
+  label:r=>`${bdi(r.code)} — ${esc(r.name)}`,
+  sub:r=>[bdi(r.uom),r.category&&'المجموعة: '+esc(r.category),r.stock_account&&'حساب: '+bdi(r.stock_account)]
+         .filter(Boolean).join(' • ')},
+ warehouses:{title:'المخازن',path:'/warehouses',key:'id',
+  fields:[{n:'name',l:'اسم المخزن',r:1},
+          {n:'project_id',l:'المشروع (اتركه فاضي للمخزن الرئيسي)',t:'select',empty:1,
+           o:()=>(look.projects||[]).map(p=>[p.id,p.name])}],
+  label:r=>esc(r.name),
+  sub:r=>r.project_name?'مخزن مشروع: '+esc(r.project_name):'المخزن الرئيسي'}
+};
+
+function mdRenderTabs(){
+  $('#md-tabs').innerHTML=Object.entries(MD).map(([k,v])=>
+    `<button data-md="${k}" class="${k===mdKind?'on':''}">${v.title}</button>`).join('');
+}
+function mdFieldHtml(x,row){
+  const val=row&&row[x.n]!=null?row[x.n]:'';
+  const req=x.r?'required':'';
+  if(x.t==='select'){
+    const opts=(x.o()||[]).map(([v,l])=>`<option value="${esc(v)}" ${String(v)===String(val)?'selected':''}>${esc(l)}</option>`).join('');
+    const empty=x.empty?`<option value="">— بدون —</option>`:'';
+    return `<label>${x.l}${x.r?' *':''}<select name="${x.n}" ${req}>${empty}${opts}</select></label>`;
+  }
+  if(x.t==='textarea')return `<label>${x.l}<textarea name="${x.n}" rows="2">${esc(val)}</textarea></label>`;
+  const extra=[x.step&&`step="${x.step}"`,x.min!==undefined&&`min="${x.min}"`,x.max!==undefined&&`max="${x.max}"`,
+               x.list&&`list="dl-${x.list}"`].filter(Boolean).join(' ');
+  return `<label>${x.l}${x.r?' *':''}<input name="${x.n}" type="${x.t||'text'}" value="${esc(val)}" ${extra} ${req}></label>`;
+}
+function mdRenderForm(row){
+  const meta=MD[mdKind];
+  const datalists=meta.fields.some(f=>f.list)
+    ?`<datalist id="dl-categories">${(look.item_categories||[]).map(c=>`<option value="${esc(c)}">`).join('')}</datalist>`:'';
+  $('#md-form').innerHTML=`<h3>${mdEditing?'تعديل':'إضافة'} — ${meta.title}</h3>`+
+    meta.fields.map(f=>mdFieldHtml(f,row)).join('')+datalists+
+    `<div class="row"><button type="submit">حفظ</button><button type="button" class="ghost" id="md-cancel">إلغاء</button></div>`;
+  $('#md-form').hidden=false;
+  $('#md-cancel').onclick=()=>{$('#md-form').hidden=true;mdEditing=null};
+}
+async function mdLoad(){
+  mdRenderTabs();
+  look=await api('/api/lookups');canEdit=look.can_edit_master;role=look.role;
+  mdRows=await api(MD[mdKind].path);
+  const meta=MD[mdKind];
+  $('#md-list').innerHTML=mdRows.map(r=>`<article><b>${meta.label(r)}</b>`+
+    (meta.sub&&meta.sub(r)?`<div class="sub">${meta.sub(r)}</div>`:'')+
+    (canEdit?`<button class="sm" data-edit="${esc(r[meta.key])}">تعديل</button>`:'')+`</article>`).join('')
+    ||'<p>لا توجد بيانات بعد</p>';
+  $('#md-add').hidden=!canEdit;
+  if(!canEdit&&!mdRows.length)$('#md-list').innerHTML='<p>لا توجد بيانات — الإضافة للمدير أو المدير المالي</p>';
+}
+$('#md-tabs').onclick=e=>{const k=e.target.dataset.md;if(k&&k!==mdKind){mdKind=k;mdEditing=null;$('#md-form').hidden=true;run(mdLoad)()}};
+$('#md-add').onclick=()=>{
+  if(mdKind==='projects'&&!(look.clients||[]).length){note('أضف عميلًا أولًا من تبويب العملاء والموردين',false);return}
+  mdEditing=null;mdRenderForm(null);
+  $('#md-form').scrollIntoView({behavior:'smooth',block:'nearest'})};
+$('#md-list').onclick=e=>{
+  const key=e.target.dataset.edit;if(key===undefined)return;
+  const row=mdRows.find(r=>String(r[MD[mdKind].key])===String(key));
+  if(row){mdEditing=row;mdRenderForm(row);$('#md-form').scrollIntoView({behavior:'smooth',block:'nearest'})}};
+$('#md-form').onsubmit=run(async e=>{
+  e.preventDefault();
+  const form=e.target,body={},meta=MD[mdKind];
+  for(const x of meta.fields){
+    let v=form[x.n]?form[x.n].value:'';
+    if(x.t==='number'){if(v==='')continue;v=Number(v)}
+    else if(x.n==='client_id'||x.n==='project_id'){v=v===''?null:Number(v)}
+    body[x.n]=v;
+  }
+  const url=mdEditing?`${meta.path}/${encodeURIComponent(mdEditing[meta.key])}`:meta.path;
+  await api(url,body,mdEditing?'PUT':'POST');
+  $('#md-form').hidden=true;mdEditing=null;await mdLoad();note('تم الحفظ',true);
+});
+
+/* ===== المستندات ===== */
+function tab(name){
+  document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
+  $('#tab-docs').hidden=name!=='docs';$('#tab-master').hidden=name!=='master';
+}
+$('#tabs').onclick=e=>{const t=e.target.dataset.tab;if(!t)return;tab(t);if(t==='master')run(mdLoad)()};
+async function load(){
+  const l=await api('/api/lookups');role=l.role;look=l;canEdit=l.can_edit_master;show(true);
+  $('#pr').hidden=role!=='site_eng';
+  $('[name=project]').innerHTML=l.projects.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  $('[name=item]').innerHTML=l.items.map(i=>`<option value="${esc(i.code)}">${esc(i.name)} (${esc(i.uom)})</option>`).join('');
+  await list();
+}
+async function list(){
+  const d=await api('/api/pending');
+  $('#list').innerHTML=d.map(x=>`<article><b>${esc(x.doc_type)} ${esc(x.doc_no)}</b><br>${esc(x.project)} — ${esc(x.doc_date)}<br>${esc(x.details)}${+x.total?'<br>القيمة: '+esc(x.total):''}${role==='finance_mgr'?`<button data-id="${x.id}">اعتماد</button>`:''}</article>`).join('')||'<p>لا توجد مستندات</p>';
+}
+$('#login').onsubmit=run(async e=>{const f=e.target;token=(await api('/login',{username:f.u.value,password:f.p.value})).token;sessionStorage.setItem('t',token);f.reset();await load()});
+$('#pr').onsubmit=run(async e=>{const f=e.target,p=+f.project.value,b=f.querySelector('button');b.disabled=true;
+  try{await api('/documents',{doc_type:'PR',doc_no:'PR-'+Date.now(),doc_date:new Date().toLocaleDateString('en-CA'),project_id:p,lines:[{item_code:f.item.value,qty:f.qty.value,unit_price:0,project_id:p}]});f.qty.value='';await list();note('تم إرسال الطلب',true)}finally{b.disabled=false}});
+$('#list').onclick=run(async e=>{const id=e.target.dataset.id;if(id){e.target.disabled=true;await api(`/documents/${id}/approve`,null,'POST');await list()}});
+$('#out').onclick=()=>show(false);
+if(token)run(load)(new Event('x'));
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script></body></html>

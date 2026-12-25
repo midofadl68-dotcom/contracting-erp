@@ -1,0 +1,581 @@
+"""Backend نظام المقاولات.  تشغيل:  uvicorn app:app
+المتغيرات المطلوبة: DATABASE_URL (بحساب erp_api) و JWT_SECRET (32 حرفاً على الأقل)."""
+import os, time
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal
+
+import jwt, psycopg
+from psycopg.rows import dict_row
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+DSN, SECRET = os.environ["DATABASE_URL"], os.environ["JWT_SECRET"]
+if len(SECRET) < 32:
+    raise RuntimeError("JWT_SECRET قصير")
+app = FastAPI(title="Contracting ERP")
+bearer = HTTPBearer()
+
+def connect():
+    return psycopg.connect(DSN, row_factory=dict_row)
+
+@app.exception_handler(psycopg.Error)
+def db_error(_, exc):
+    # رسائل RAISE من قواعد الرقابة تظهر للمستخدم، وغيرها لا يكشف تفاصيل
+    if exc.sqlstate == "P0001":
+        return JSONResponse({"detail": exc.diag.message_primary}, status_code=400)
+    if isinstance(exc, psycopg.errors.UniqueViolation):
+        return JSONResponse({"detail": "هذه القيمة مستخدمة بالفعل (كود أو اسم مكرر)"}, status_code=409)
+    if isinstance(exc, psycopg.errors.ForeignKeyViolation):
+        return JSONResponse({"detail": "مرجع غير موجود — تأكد من العميل أو المشروع المختار"}, status_code=400)
+    if isinstance(exc, psycopg.errors.NotNullViolation):
+        return JSONResponse({"detail": "حقل مطلوب ناقص"}, status_code=400)
+    if isinstance(exc, psycopg.errors.CheckViolation):
+        return JSONResponse({"detail": "قيمة خارج النطاق المسموح"}, status_code=400)
+    return JSONResponse({"detail": "العملية مرفوضة من قاعدة البيانات"}, status_code=400)
+
+# رسائل التحقق من المدخلات بالعربية بدل رسائل pydantic الإنجليزية
+ARABIC_ERRORS = {
+    "missing": "مطلوب",
+    "string_too_short": "أقصر من الحد المسموح",
+    "string_too_long": "أطول من الحد المسموح",
+    "string_pattern_mismatch": "صيغة غير صحيحة (حروف إنجليزية وأرقام و . _ - فقط)",
+    "string_type": "لازم يكون نصًا",
+    "int_parsing": "لازم يكون رقمًا صحيحًا",
+    "int_type": "لازم يكون رقمًا صحيحًا",
+    "decimal_parsing": "لازم يكون رقمًا",
+    "float_parsing": "لازم يكون رقمًا",
+    "greater_than_equal": "لازم يكون صفرًا أو أكثر",
+    "less_than_equal": "أكبر من الحد المسموح",
+    "literal_error": "قيمة غير مسموحة",
+    "date_parsing": "تاريخ غير صحيح (السنة-الشهر-اليوم)",
+    "date_from_datetime_parsing": "تاريخ غير صحيح (السنة-الشهر-اليوم)",
+    "json_invalid": "صيغة الطلب غير صحيحة",
+    "model_attributes_type": "صيغة الطلب غير صحيحة",
+}
+
+@app.exception_handler(RequestValidationError)
+def validation_error(_, exc):
+    parts = []
+    for err in exc.errors():
+        loc = [str(x) for x in err.get("loc", ()) if x not in ("body", "query", "path")]
+        field = ".".join(loc) or "الطلب"
+        message = err.get("msg", "")
+        if err.get("type") == "value_error" and message:
+            message = message.replace("Value error, ", "")
+        else:
+            message = ARABIC_ERRORS.get(err.get("type"), "قيمة غير صحيحة")
+        parts.append(f"{field}: {message}")
+    return JSONResponse({"detail": "بيانات غير صحيحة — " + "، ".join(parts)}, status_code=422)
+
+def session(cred: HTTPAuthorizationCredentials = Depends(bearer)):
+    """اتصال داخل معاملة واحدة، مضبوط عليها المستخدم الحالي."""
+    try:
+        uid = int(jwt.decode(cred.credentials, SECRET, algorithms=["HS256"])["sub"])
+    except (jwt.PyJWTError, KeyError, ValueError):
+        raise HTTPException(401, "سجّل الدخول من جديد")
+    with connect() as db:
+        user = db.execute("SELECT id, role FROM app_user WHERE id=%s AND is_active", [uid]).fetchone()
+        if not user:
+            raise HTTPException(401, "المستخدم موقوف")
+        db.execute("SELECT set_config('app.user_id', %s, true)", [str(uid)])
+        yield db, user
+
+# scope="function" يثبّت المعاملة قبل إرسال الرد
+Session = Depends(session, scope="function")
+
+# ===== فرض الصلاحيات في الـAPI (نفس جدول role_permission الذي تفرضه القاعدة) =====
+ROLE_AR = {"admin": "مدير النظام", "finance_mgr": "مدير مالي", "accountant": "محاسب",
+           "site_eng": "مهندس موقع", "procurement": "مشتريات", "storekeeper": "أمين مخزن",
+           "legal": "قانوني", "tax": "ضرائب"}
+ACTION_AR = {"create": "إنشاء", "approve": "اعتماد", "post": "ترحيل"}
+DOC_AR = {"CONTRACT": "العقود", "JV": "قيود اليومية", "RECEIPT": "سندات القبض",
+          "PAYMENT": "سندات الصرف", "SUP_INV": "فواتير الموردين", "IPC": "المستخلصات"}
+FIN_ROLES = ("finance_mgr", "accountant", "admin")
+
+def require_perm(db, user, doc_type: str, action: str) -> None:
+    """403 برسالة عربية واضحة لو الدور لا يملك الصلاحية. القاعدة تفرضها أيضاً في guard_perm."""
+    if not db.execute("SELECT 1 FROM role_permission WHERE role=%s AND doc_type=%s AND action=%s",
+                      [user["role"], doc_type, action]).fetchone():
+        raise HTTPException(403, f"دورك «{ROLE_AR.get(user['role'], user['role'])}» لا يملك صلاحية "
+                                 f"{ACTION_AR.get(action, action)} على {DOC_AR.get(doc_type, doc_type)}")
+
+def require_finance(user) -> None:
+    if user["role"] not in FIN_ROLES:
+        raise HTTPException(403, "غير مصرح: التقارير المالية للمحاسب والمدير المالي فقط")
+
+class Login(BaseModel):
+    username: str
+    password: str
+
+@app.post("/login")
+def login(body: Login):
+    with connect() as db:
+        u = db.execute("SELECT id, role FROM app_user WHERE username=%s AND is_active "
+                       "AND password_hash = crypt(%s, password_hash)",
+                       [body.username, body.password]).fetchone()
+    if not u:
+        raise HTTPException(401, "بيانات الدخول غير صحيحة")
+    token = jwt.encode({"sub": str(u["id"]), "exp": int(time.time()) + 8 * 3600}, SECRET, "HS256")
+    return {"token": token, "role": u["role"]}
+
+class Line(BaseModel):
+    qty: Decimal = Field(default=Decimal(1), gt=0)
+    unit_price: Decimal = Field(default=Decimal(0), ge=0)
+    item_code: str | None = None
+    warehouse_id: int | None = None
+    project_id: int | None = None
+    cost_code: str | None = None
+    destination: Literal["stock", "site_direct"] | None = None
+    source_line: int | None = None
+    work_order_id: int | None = None
+    # سطور القيد اليدوي (JV) فقط
+    account_code: str | None = None
+    debit: Decimal = Field(default=Decimal(0), ge=0)
+    credit: Decimal = Field(default=Decimal(0), ge=0)
+    party_id: int | None = None
+
+class Doc(BaseModel):
+    doc_type: str
+    doc_no: str
+    doc_date: date
+    project_id: int | None = None
+    party_id: int | None = None
+    shipment_id: int | None = None
+    # سندات القبض والصرف
+    cash_account: str | None = None
+    contra_account: str | None = None
+    settle_doc_id: int | None = None
+    lines: list[Line] = Field(min_length=1)
+
+@app.post("/documents", status_code=201)
+def create_document(d: Doc, s=Session):
+    db, user = s
+    require_perm(db, user, d.doc_type, "create")
+    head = d.model_dump(exclude={"lines"})
+    def insert(table, row):
+        sql = f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join(['%s'] * len(row))}) RETURNING id"
+        return db.execute(sql, list(row.values())).fetchone()["id"]   # أسماء الأعمدة من النموذج فقط
+    doc_id = insert("document", head)
+    for line in d.lines:
+        insert("document_line", {"document_id": doc_id, **line.model_dump()})
+    return {"id": doc_id}
+
+@app.post("/documents/{doc_id}/approve")
+def approve(doc_id: int, s=Session):
+    db, user = s
+    row = db.execute("SELECT doc_type, status FROM document WHERE id=%s", [doc_id]).fetchone()
+    if not row:
+        raise HTTPException(404, "المستند غير موجود")
+    require_perm(db, user, row["doc_type"], "approve")
+    if not db.execute("UPDATE document SET status='approved' WHERE id=%s AND status='draft' RETURNING id",
+                      [doc_id]).fetchone():
+        raise HTTPException(409, "المستند ليس مسودة")
+    return {"status": "approved"}
+
+# SUP_INV: post_supplier_invoice توجّه فاتورة الشحنة إلى post_ship_cost والمحلية إلى post_local_invoice
+POSTERS = {"IPC": "post_ipc", "FINAL_IPC": "post_ipc", "ISSUE": "post_issue",
+           "TASHWIN": "post_tashwin", "TASHWIN_REC": "post_tashwin",
+           "MFG_CONVERT": "post_conversion", "GRN": "post_grn",
+           "SUP_INV": "post_supplier_invoice",
+           "JV": "post_jv", "RECEIPT": "post_receipt", "PAYMENT": "post_payment"}
+
+@app.post("/documents/{doc_id}/post")
+def post_document(doc_id: int, s=Session):
+    db, user = s
+    d = db.execute("SELECT doc_type, shipment_id, status FROM document WHERE id=%s", [doc_id]).fetchone()
+    if not d:
+        raise HTTPException(404, "المستند غير موجود")
+    if d["doc_type"] not in POSTERS:
+        raise HTTPException(400, "لا يوجد ترحيل لهذا المستند بعد")
+    require_perm(db, user, d["doc_type"], "post")
+    if d["status"] == "posted":
+        raise HTTPException(409, "المستند مرحّل بالفعل")
+    # اسم الدالة من قاموس ثابت، وليس من مدخل المستخدم
+    fn = "post_import_grn" if d["doc_type"] == "GRN" and d["shipment_id"] else POSTERS[d["doc_type"]]
+    db.execute(f"SELECT {fn}(%s)", [doc_id])
+    return {"status": "posted"}
+
+class Review(BaseModel):
+    item_code: str
+    result: Literal["accepted", "conditional", "rejected"]
+    risk: Literal["low", "medium", "high"]
+    notes: str | None = None
+
+@app.put("/projects/{pid}/review")
+def review(pid: int, r: Review, s=Session):
+    db, _ = s
+    db.execute("INSERT INTO contract_review(project_id,item_code,result,risk,notes) VALUES (%s,%s,%s,%s,%s) "
+               "ON CONFLICT (project_id,item_code) DO UPDATE SET result=excluded.result, risk=excluded.risk, "
+               "notes=excluded.notes, reviewed_by=app_username(), reviewed_at=now()",
+               [pid, r.item_code, r.result, r.risk, r.notes])
+    return {"ok": True}
+
+@app.post("/projects/{pid}/approve-contract")
+def approve_contract(pid: int, s=Session):
+    db, user = s
+    require_perm(db, user, "CONTRACT", "approve")
+    if not db.execute("UPDATE project SET contract_status='approved' WHERE id=%s RETURNING id",
+                      [pid]).fetchone():
+        raise HTTPException(404, "المشروع غير موجود")
+    return {"ok": True}
+
+@app.get("/reports/pnl")
+def pnl(s=Session):
+    db, user = s
+    if user["role"] not in ("finance_mgr", "accountant", "admin"):
+        raise HTTPException(403, "غير مصرح")
+    return db.execute("SELECT * FROM vw_project_pnl ORDER BY project_code").fetchall()
+
+# ===== تقارير المرحلة 1: ميزان المراجعة وقائمة الدخل والميزانية العمومية =====
+def resolve_period(db, period_id: int | None, date_from: date | None, date_to: date | None) -> dict:
+    """الفترة المالية: بالمعرّف صراحةً، أو بمدى تواريخ، أو الفترة التي تشمل تاريخ اليوم."""
+    if period_id is not None:
+        row = db.execute("SELECT id, start_date, end_date, is_open FROM fiscal_period WHERE id=%s",
+                         [period_id]).fetchone()
+        if not row:
+            raise HTTPException(404, "الفترة المالية غير موجودة")
+        return row
+    if date_from and date_to:
+        if date_from > date_to:
+            raise HTTPException(400, "بداية الفترة بعد نهايتها")
+        row = db.execute("SELECT id, is_open FROM fiscal_period "
+                         "WHERE start_date <= %s AND end_date >= %s ORDER BY start_date DESC LIMIT 1",
+                         [date_from, date_from]).fetchone()
+        return {"id": row["id"] if row else None, "start_date": date_from, "end_date": date_to,
+                "is_open": row["is_open"] if row else None}
+    row = db.execute("SELECT id, start_date, end_date, is_open FROM fiscal_period "
+                     "WHERE current_date BETWEEN start_date AND end_date "
+                     "ORDER BY start_date DESC LIMIT 1").fetchone()
+    if not row:
+        raise HTTPException(400, "لا توجد فترة مالية تشمل تاريخ اليوم؛ حدد period_id أو مدى التواريخ")
+    return row
+
+def period_json(per: dict) -> dict:
+    return {"id": per.get("id"), "start_date": per["start_date"],
+            "end_date": per["end_date"], "is_open": per.get("is_open")}
+
+@app.get("/reports/periods")
+def report_periods(s=Session):
+    db, user = s
+    require_finance(user)
+    return db.execute("SELECT id, start_date, end_date, is_open FROM fiscal_period "
+                      "ORDER BY start_date DESC").fetchall()
+
+@app.get("/reports/trial-balance")
+def trial_balance(period_id: int | None = None, date_from: date | None = None,
+                  date_to: date | None = None, s=Session):
+    """ميزان المراجعة: رصيد افتتاحي وحركة الفترة ورصيد ختامي مدين/دائن لكل حساب."""
+    db, user = s
+    require_finance(user)
+    per = resolve_period(db, period_id, date_from, date_to)
+    rows = db.execute("SELECT * FROM fn_trial_balance(%s, %s)",
+                      [per["start_date"], per["end_date"]]).fetchall()
+    zero = Decimal(0)
+    return {"period": period_json(per), "rows": rows,
+            "totals": {"period_debit": sum((r["period_debit"] for r in rows), zero),
+                       "period_credit": sum((r["period_credit"] for r in rows), zero),
+                       "closing_debit": sum((r["closing_debit"] for r in rows), zero),
+                       "closing_credit": sum((r["closing_credit"] for r in rows), zero)}}
+
+@app.get("/reports/income-statement")
+def income_statement(period_id: int | None = None, date_from: date | None = None,
+                     date_to: date | None = None, s=Session):
+    """قائمة دخل مبسطة: إيراد، تكلفة، مجمل، مصروفات عمومية، صافي."""
+    db, user = s
+    require_finance(user)
+    per = resolve_period(db, period_id, date_from, date_to)
+    rows = db.execute("SELECT * FROM fn_income_statement(%s, %s)",
+                      [per["start_date"], per["end_date"]]).fetchall()
+    net = next((r["amount"] for r in rows if r["section"] == "net"), Decimal(0))
+    return {"period": period_json(per), "lines": rows, "net_profit": net}
+
+@app.get("/reports/balance-sheet")
+def balance_sheet(period_id: int | None = None, as_of: date | None = None, s=Session):
+    """ميزانية عمومية مجمعة حتى تاريخ (افتراضياً نهاية الفترة)، مع فرق تحقق = صفر."""
+    db, user = s
+    require_finance(user)
+    per = resolve_period(db, period_id, None, None)
+    as_of = as_of or per["end_date"]
+    rows = db.execute("SELECT * FROM fn_balance_sheet(%s)", [as_of]).fetchall()
+    zero = Decimal(0)
+    def total(section: str):
+        return sum((r["amount"] for r in rows if r["section"] == section and r["level"] == 1), zero)
+    return {"as_of": as_of, "period": period_json(per), "rows": rows,
+            "totals": {"assets": total("assets"), "liabilities": total("liabilities"),
+                       "equity": total("equity"), "result": total("result"),
+                       "difference": next((r["amount"] for r in rows if r["section"] == "check"), zero)}}
+
+# ===== تطبيق الموبايل =====
+@app.get("/api/lookups")
+def lookups(s=Session):
+    db, user = s
+    return {"role": user["role"],
+            "can_edit_master": user["role"] in WRITE_ROLES,
+            "projects": db.execute("SELECT id, name, contract_status FROM project ORDER BY name").fetchall(),
+            "items": db.execute("SELECT code, name, uom FROM item ORDER BY name").fetchall(),
+            "clients": db.execute("SELECT id, name FROM party WHERE kind='client' ORDER BY name").fetchall(),
+            "warehouses": db.execute("SELECT id, name FROM warehouse ORDER BY name").fetchall(),
+            "inventory_accounts": db.execute(
+                "SELECT code, name FROM account WHERE is_postable AND code LIKE '123%' ORDER BY code").fetchall(),
+            "item_categories": [row["category"] for row in db.execute(
+                "SELECT DISTINCT category FROM item WHERE category IS NOT NULL ORDER BY category").fetchall()]}
+
+@app.get("/api/pending")
+def pending(s=Session):
+    db, user = s
+    # المدير المالي يرى كل المسودات، وغيره يرى مستنداته فقط
+    return db.execute(
+        "SELECT d.id, d.doc_type, d.doc_no, d.doc_date, p.name AS project, "
+        "  (SELECT string_agg(coalesce(i.name,'بند') || ' × ' || trim_scale(l.qty), '، ') "
+        "     FROM document_line l LEFT JOIN item i ON i.code=l.item_code WHERE l.document_id=d.id) AS details, "
+        "  (SELECT sum(qty*unit_price) FROM document_line WHERE document_id=d.id) AS total "
+        "FROM document d LEFT JOIN project p ON p.id=d.project_id "
+        "WHERE d.status='draft' AND (%s OR d.created_by=%s) ORDER BY d.id DESC LIMIT 100",
+        [user["role"] == "finance_mgr", user["id"]]).fetchall()
+
+# ===== البيانات الأساسية: عملاء وموردون، مشروعات، أصناف، مخازن =====
+# القراءة متاحة لكل مستخدم مسجّل، والكتابة لأدوار محددة (MASTER_DATA_ROLES، افتراضيًا المدير والمدير المالي).
+WRITE_ROLES = {r.strip() for r in os.environ.get("MASTER_DATA_ROLES", "admin,finance_mgr").split(",") if r.strip()}
+
+def require_writer(user):
+    if user["role"] not in WRITE_ROLES:
+        raise HTTPException(403, "غير مصرح بتعديل البيانات الأساسية — التعديل للمدير أو المدير المالي")
+
+def clean(value):
+    value = (value or "").strip()
+    return value or None
+
+class PartyIn(BaseModel):
+    kind: Literal["client", "supplier", "subcontractor", "bank", "employee"]
+    name: str = Field(min_length=2, max_length=200)
+    tax_id: str | None = Field(default=None, max_length=50)
+    phone: str | None = Field(default=None, max_length=50)
+    email: str | None = Field(default=None, max_length=120)
+    address: str | None = Field(default=None, max_length=300)
+
+PARTY_COLUMNS = "id, kind, name, tax_id, phone, email, address"
+
+@app.get("/parties")
+def list_parties(kind: str | None = None, q: str | None = None, s=Session):
+    db, _ = s
+    where, params = [], []
+    if kind:
+        where.append("kind = %s"); params.append(kind)
+    if q:
+        where.append("name ILIKE %s"); params.append(f"%{q.strip()}%")
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    return db.execute(f"SELECT {PARTY_COLUMNS} FROM party{clause} ORDER BY kind, name", params).fetchall()
+
+@app.post("/parties", status_code=201)
+def create_party(body: PartyIn, s=Session):
+    db, user = s
+    require_writer(user)
+    return db.execute(
+        f"INSERT INTO party(kind, name, tax_id, phone, email, address) VALUES (%s, %s, %s, %s, %s, %s) "
+        f"RETURNING {PARTY_COLUMNS}",
+        [body.kind, body.name.strip(), clean(body.tax_id), clean(body.phone),
+         clean(body.email), clean(body.address)]).fetchone()
+
+@app.put("/parties/{party_id}")
+def update_party(party_id: int, body: PartyIn, s=Session):
+    db, user = s
+    require_writer(user)
+    row = db.execute(
+        f"UPDATE party SET kind=%s, name=%s, tax_id=%s, phone=%s, email=%s, address=%s "
+        f"WHERE id=%s RETURNING {PARTY_COLUMNS}",
+        [body.kind, body.name.strip(), clean(body.tax_id), clean(body.phone),
+         clean(body.email), clean(body.address), party_id]).fetchone()
+    if not row:
+        raise HTTPException(404, "الطرف غير موجود")
+    return row
+
+class ProjectIn(BaseModel):
+    code: str = Field(min_length=1, max_length=30, pattern=r"^[A-Za-z0-9._-]+$")
+    name: str = Field(min_length=2, max_length=200)
+    client_id: int
+    contract_value: Decimal = Field(ge=0)
+    contract_date: date
+    vat_regime: Literal["standard_14", "transitional", "exempt"]
+    retention_pct: Decimal = Field(default=Decimal("5"), ge=0, le=100)
+    tashwin_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+    site_location: str | None = Field(default=None, max_length=200)
+
+PROJECT_SELECT = ("SELECT p.id, p.code, p.name, p.client_id, c.name AS client_name, p.contract_value, "
+                  "p.contract_date, p.vat_regime, p.retention_pct, p.tashwin_pct, p.contract_status, "
+                  "p.site_location FROM project p JOIN party c ON c.id = p.client_id")
+
+def ensure_client(db, client_id: int):
+    row = db.execute("SELECT kind FROM party WHERE id=%s", [client_id]).fetchone()
+    if not row:
+        raise HTTPException(400, "العميل غير موجود")
+    if row["kind"] != "client":
+        raise HTTPException(400, "الطرف المختار ليس عميلًا")
+
+@app.get("/projects")
+def list_projects(s=Session):
+    db, _ = s
+    return db.execute(PROJECT_SELECT + " ORDER BY p.code").fetchall()
+
+@app.post("/projects", status_code=201)
+def create_project(body: ProjectIn, s=Session):
+    db, user = s
+    require_writer(user)
+    ensure_client(db, body.client_id)
+    row = db.execute(
+        "INSERT INTO project(code, name, client_id, contract_value, contract_date, vat_regime, "
+        "retention_pct, tashwin_pct, site_location) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        [body.code.strip(), body.name.strip(), body.client_id, body.contract_value, body.contract_date,
+         body.vat_regime, body.retention_pct, body.tashwin_pct, clean(body.site_location)]).fetchone()
+    return db.execute(PROJECT_SELECT + " WHERE p.id = %s", [row["id"]]).fetchone()
+
+@app.put("/projects/{project_id}")
+def update_project(project_id: int, body: ProjectIn, s=Session):
+    db, user = s
+    require_writer(user)
+    ensure_client(db, body.client_id)
+    # حالة العقد لا تُعدّل من هنا: لها مسار المراجعة والاعتماد الخاص بها
+    row = db.execute(
+        "UPDATE project SET code=%s, name=%s, client_id=%s, contract_value=%s, contract_date=%s, "
+        "vat_regime=%s, retention_pct=%s, tashwin_pct=%s, site_location=%s WHERE id=%s RETURNING id",
+        [body.code.strip(), body.name.strip(), body.client_id, body.contract_value, body.contract_date,
+         body.vat_regime, body.retention_pct, body.tashwin_pct, clean(body.site_location), project_id]).fetchone()
+    if not row:
+        raise HTTPException(404, "المشروع غير موجود")
+    return db.execute(PROJECT_SELECT + " WHERE p.id = %s", [project_id]).fetchone()
+
+class ItemIn(BaseModel):
+    code: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9._-]+$")
+    name: str = Field(min_length=2, max_length=200)
+    uom: str = Field(min_length=1, max_length=20)
+    category: str | None = Field(default=None, max_length=60)
+    stock_account: str | None = Field(default=None, max_length=10)
+
+ITEM_COLUMNS = "code, name, uom, category, stock_account"
+
+def ensure_stock_account(db, code: str | None):
+    if not code:
+        return None
+    row = db.execute("SELECT is_postable FROM account WHERE code=%s", [code]).fetchone()
+    if not row or not row["is_postable"]:
+        raise HTTPException(400, "حساب المخزون غير موجود أو غير قابل للقيود")
+    return code
+
+@app.get("/items")
+def list_items(q: str | None = None, s=Session):
+    db, _ = s
+    if q:
+        return db.execute(f"SELECT {ITEM_COLUMNS} FROM item WHERE name ILIKE %s OR code ILIKE %s ORDER BY name",
+                          [f"%{q.strip()}%", f"%{q.strip()}%"]).fetchall()
+    return db.execute(f"SELECT {ITEM_COLUMNS} FROM item ORDER BY name").fetchall()
+
+@app.post("/items", status_code=201)
+def create_item(body: ItemIn, s=Session):
+    db, user = s
+    require_writer(user)
+    account = ensure_stock_account(db, clean(body.stock_account))
+    return db.execute(
+        f"INSERT INTO item(code, name, uom, category, stock_account) VALUES (%s, %s, %s, %s, %s) "
+        f"RETURNING {ITEM_COLUMNS}",
+        [body.code.strip(), body.name.strip(), body.uom.strip(), clean(body.category), account]).fetchone()
+
+@app.put("/items/{code}")
+def update_item(code: str, body: ItemIn, s=Session):
+    db, user = s
+    require_writer(user)
+    account = ensure_stock_account(db, clean(body.stock_account))
+    row = db.execute(
+        f"UPDATE item SET code=%s, name=%s, uom=%s, category=%s, stock_account=%s WHERE code=%s "
+        f"RETURNING {ITEM_COLUMNS}",
+        [body.code.strip(), body.name.strip(), body.uom.strip(), clean(body.category), account, code]).fetchone()
+    if not row:
+        raise HTTPException(404, "الصنف غير موجود")
+    return row
+
+class WarehouseIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    project_id: int | None = None
+
+WAREHOUSE_SELECT = ("SELECT w.id, w.name, w.project_id, p.name AS project_name FROM warehouse w "
+                    "LEFT JOIN project p ON p.id = w.project_id")
+
+def ensure_project_exists(db, project_id: int | None):
+    if project_id is None:
+        return None
+    if not db.execute("SELECT 1 FROM project WHERE id=%s", [project_id]).fetchone():
+        raise HTTPException(400, "المشروع غير موجود")
+    return project_id
+
+@app.get("/warehouses")
+def list_warehouses(s=Session):
+    db, _ = s
+    return db.execute(WAREHOUSE_SELECT + " ORDER BY w.name").fetchall()
+
+@app.post("/warehouses", status_code=201)
+def create_warehouse(body: WarehouseIn, s=Session):
+    db, user = s
+    require_writer(user)
+    project_id = ensure_project_exists(db, body.project_id)
+    row = db.execute("INSERT INTO warehouse(name, project_id) VALUES (%s, %s) RETURNING id",
+                     [body.name.strip(), project_id]).fetchone()
+    return db.execute(WAREHOUSE_SELECT + " WHERE w.id = %s", [row["id"]]).fetchone()
+
+@app.put("/warehouses/{warehouse_id}")
+def update_warehouse(warehouse_id: int, body: WarehouseIn, s=Session):
+    db, user = s
+    require_writer(user)
+    project_id = ensure_project_exists(db, body.project_id)
+    row = db.execute("UPDATE warehouse SET name=%s, project_id=%s WHERE id=%s RETURNING id",
+                     [body.name.strip(), project_id, warehouse_id]).fetchone()
+    if not row:
+        raise HTTPException(404, "المخزن غير موجود")
+    return db.execute(WAREHOUSE_SELECT + " WHERE w.id = %s", [warehouse_id]).fetchone()
+
+# ===== فحوص الحالة (Render يستخدم /healthz) =====
+@app.get("/healthz")
+def healthz():
+    """فحص حياة لا يلمس القاعدة: لو تعطلت القاعدة لحظيًا لا تعيد Render تشغيل الخدمة."""
+    return {"ok": True}
+
+@app.get("/healthz/db")
+def healthz_db():
+    """فحص جاهزية مع القاعدة: 200 لو الاتصال سليم، 503 لو لا."""
+    try:
+        with connect() as db:
+            db.execute("SELECT 1")
+    except psycopg.Error:
+        return JSONResponse({"ok": False, "db": False}, status_code=503)
+    return {"ok": True, "db": True}
+
+# ===== إدارة المستخدمين (للمدير فقط) =====
+# دالة create_app_user معرّفة في backend_setup.sql بصلاحية المالك وتتحقق بنفسها
+# أن الطالب مدير، حتى لا نحتاج منح erp_api حق الكتابة على app_user.
+class NewUser(BaseModel):
+    username: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    password: str = Field(min_length=8, max_length=200)
+    role: Literal["admin", "finance_mgr", "accountant", "site_eng",
+                  "procurement", "storekeeper", "legal", "tax"]
+
+@app.get("/admin/users")
+def list_users(s=Session):
+    db, user = s
+    if user["role"] != "admin":
+        raise HTTPException(403, "غير مصرح")
+    return db.execute("SELECT id, username, role, is_active FROM app_user ORDER BY id").fetchall()
+
+@app.post("/admin/users", status_code=201)
+def create_user(body: NewUser, s=Session):
+    db, user = s
+    if user["role"] != "admin":            # نفس الشرط موجود أيضًا داخل الدالة في القاعدة
+        raise HTTPException(403, "غير مصرح")
+    row = db.execute("SELECT create_app_user(%s, %s, %s) AS id",
+                     [body.username, body.password, body.role]).fetchone()
+    return {"id": row["id"], "username": body.username, "role": body.role}
+
+# يجب أن يبقى آخر سطر حتى لا يحجب مسارات الـ API
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

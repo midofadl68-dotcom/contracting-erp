@@ -1,0 +1,6 @@
+# إصدارات مثبتة (تم التحقق من وجودها على PyPI في 2026-12-25).
+# المشغّل: uvicorn بوضع workers (بدل gunicorn: صنف UvicornWorker انتقل إلى حزمة منفصلة uvicorn-worker).
+fastapi==0.162.5
+uvicorn==0.54.0
+psycopg[binary]==3.3.11
+PyJWT==2.15.1
