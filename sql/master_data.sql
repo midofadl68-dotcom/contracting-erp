@@ -399,4 +399,96 @@ BEGIN
   END IF;
 END $$;
 
+
+-- ============================================================
+-- ض.ق.م على المستخلص: مفتاح لكل مشروع (2026-12-25)
+-- قرار فاضل: الضريبة يتحملها المقاول العام طبقاً للنظام القديم — فلا ضريبة على مستخلصاتنا.
+-- ============================================================
+ALTER TABLE project ADD COLUMN IF NOT EXISTS ipc_vat_mode text NOT NULL DEFAULT 'none';
+ALTER TABLE project ADD COLUMN IF NOT EXISTS ipc_vat_base text NOT NULL DEFAULT 'gross';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'project_ipc_vat_base_check') THEN
+    ALTER TABLE project ADD CONSTRAINT project_ipc_vat_base_check
+      CHECK (ipc_vat_base IN ('gross', 'net'));
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'project_ipc_vat_mode_check') THEN
+    ALTER TABLE project ADD CONSTRAINT project_ipc_vat_mode_check
+      CHECK (ipc_vat_mode IN ('none', 'standard_14'));
+  END IF;
+END $$;
+
+-- إجماليات المستخلص في مكان واحد: الإجمالي، الضريبة، الإيراد، الاستقطاعات، الصافي، المستحق
+CREATE OR REPLACE FUNCTION fn_ipc_totals(p_doc bigint,
+  OUT gross numeric, OUT vat numeric, OUT rev numeric, OUT ded numeric,
+  OUT net_due numeric, OUT total_due numeric, OUT rate numeric, OUT vat_mode text, OUT vat_base text)
+LANGUAGE plpgsql AS $$
+DECLARE d document; p project; r numeric;
+BEGIN
+  SELECT * INTO d FROM document WHERE id = p_doc;
+  SELECT * INTO p FROM project WHERE id = d.project_id;
+  SELECT tc.rate INTO r FROM tax_code tc
+   WHERE tc.code = 'VAT_OUT' AND tc.valid_from <= d.doc_date
+   ORDER BY tc.valid_from DESC LIMIT 1;
+  rate := r;
+  SELECT round(sum(qty * unit_price) * d.fx_rate, 2) INTO gross
+    FROM document_line WHERE document_id = p_doc;
+  SELECT coalesce(sum(cur_amount), 0) INTO ded FROM document_deduction WHERE document_id = p_doc;
+  IF ded = 0 AND coalesce(p.retention_pct, 0) > 0 THEN
+    ded := round(gross * p.retention_pct / 100, 2);       -- محتجزات تلقائية عند غياب استقطاعات مسجلة
+  END IF;
+  vat_mode := coalesce(p.ipc_vat_mode, 'none');
+  vat_base := CASE WHEN p.ipc_vat_inclusive THEN 'inclusive'
+                   WHEN p.ipc_vat_base = 'net' THEN 'net' ELSE 'gross' END;
+  IF vat_mode = 'none' THEN
+    vat := 0; rev := gross; vat_base := 'none';
+  ELSIF p.ipc_vat_inclusive THEN
+    vat := round(gross - gross / (1 + r), 2); rev := gross - vat;
+  ELSIF p.ipc_vat_base = 'net' THEN
+    vat := round((gross - ded) * r, 2); rev := gross;
+  ELSE
+    vat := round(gross * r, 2); rev := gross;
+  END IF;
+  net_due := rev - ded;
+  total_due := net_due + vat + coalesce(d.rounding_diff, 0);
+END $$;
+
+CREATE OR REPLACE FUNCTION post_ipc(p_doc bigint) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE e bigint := open_entry(p_doc, ARRAY['IPC','FINAL_IPC']); d document; p project;
+  t record; dd record;
+BEGIN
+  SELECT * INTO d FROM document WHERE id = p_doc;
+  SELECT * INTO p FROM project WHERE id = d.project_id;
+  IF p.vat_regime IS DISTINCT FROM 'standard_14' THEN RAISE EXCEPTION 'النظام الضريبي غير مدعوم بعد'; END IF;
+  SELECT * INTO t FROM fn_ipc_totals(p_doc);
+  IF t.gross IS NULL THEN RAISE EXCEPTION 'لا توجد بنود في المستخلص'; END IF;
+  IF t.vat_mode <> 'none' AND t.rate IS NULL THEN RAISE EXCEPTION 'لا توجد نسبة ض.ق.م في tax_code'; END IF;
+  IF t.net_due < 0 THEN RAISE EXCEPTION 'الاستقطاعات أكبر من قيمة الأعمال'; END IF;
+
+  -- المستحق على العميل = الصافي + الضريبة (إن وُجدت) + فرق التقريب
+  PERFORM add_line(e, '12201', t.total_due, 0, p.id, NULL, p.client_id);
+  IF NOT EXISTS (SELECT 1 FROM document_deduction WHERE document_id = p_doc) THEN
+    IF t.ded <> 0 THEN
+      PERFORM add_line(e, '12202', t.ded, 0, p.id, NULL, p.client_id);
+    END IF;
+  ELSE
+    FOR dd IN SELECT dt.account_code, dd2.cur_amount
+                FROM document_deduction dd2 JOIN deduction_type dt ON dt.code = dd2.type_code
+               WHERE dd2.document_id = p_doc AND dd2.cur_amount <> 0 LOOP
+      PERFORM add_line(e, dd.account_code, dd.cur_amount, 0, p.id, NULL, p.client_id);
+    END LOOP;
+  END IF;
+  IF coalesce(d.rounding_diff, 0) <> 0 THEN
+    PERFORM add_line(e, '61206', 0, d.rounding_diff, p.id, NULL, NULL);
+  END IF;
+  PERFORM add_line(e, '41101', 0, t.rev, p.id);
+  IF t.vat <> 0 THEN
+    PERFORM add_line(e, '21301', 0, t.vat, p.id);
+  END IF;
+  PERFORM close_entry(e, p_doc);
+END $$;
+
 COMMIT;

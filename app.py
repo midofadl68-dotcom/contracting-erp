@@ -418,9 +418,22 @@ def document_detail(doc_id: int, s=Session):
         "WHERE dd.document_id=%s ORDER BY dt.sort_order, dt.code", [doc_id]).fetchall()
     gross = sum((+l["qty"] or 0) * (+l["unit_price"] or 0) for l in lines)
     ded_total = sum(+x["cur_amount"] or 0 for x in deds)
+    totals = {"gross": gross, "vat": 0.0, "revenue": gross, "deductions": ded_total,
+              "net_due": gross - ded_total, "total_due": gross - ded_total,
+              "rate": None, "vat_mode": "none", "vat_base": "none"}
+    if d["doc_type"] in ("IPC", "FINAL_IPC"):
+        row = db.execute("SELECT * FROM fn_ipc_totals(%s)", [doc_id]).fetchone()
+        if row and row["gross"] is not None:
+            totals = {k: (float(row[k]) if k not in ("vat_mode", "vat_base") and row[k] is not None else row[k])
+                      for k in ("gross", "vat", "rev", "ded", "net_due", "total_due", "rate",
+                                "vat_mode", "vat_base")}
+            totals["revenue"] = totals.pop("rev")
+            totals["deductions"] = totals.pop("ded")
+            totals["gross"] = totals["gross"] or gross
     return {"document": d, "lines": lines, "journal": entries, "journal_lines": jlines,
             "source_docs": source, "derived_docs": derived,
-            "deductions": deds, "deductions_total": ded_total, "net_amount": gross - ded_total}
+            "deductions": deds, "deductions_total": ded_total, "net_amount": gross - ded_total,
+            "totals": totals}
 
 @app.get("/api/stock/balances")
 def stock_balances(q: str = "", warehouse_id: int | None = None, s=Session):
@@ -742,10 +755,13 @@ class ProjectIn(BaseModel):
     tashwin_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     site_location: str | None = Field(default=None, max_length=200)
     ipc_vat_inclusive: bool = False
+    ipc_vat_mode: Literal["none", "standard_14"] = "none"
+    ipc_vat_base: Literal["gross", "net"] = "gross"
 
 PROJECT_SELECT = ("SELECT p.id, p.code, p.name, p.client_id, c.name AS client_name, p.contract_value, "
                   "p.contract_date, p.vat_regime, p.retention_pct, p.tashwin_pct, p.contract_status, "
-                  "p.site_location, p.ipc_vat_inclusive FROM project p JOIN party c ON c.id = p.client_id")
+                  "p.site_location, p.ipc_vat_inclusive, p.ipc_vat_mode, p.ipc_vat_base "
+                  "FROM project p JOIN party c ON c.id = p.client_id")
 
 def ensure_client(db, client_id: int):
     row = db.execute("SELECT kind FROM party WHERE id=%s", [client_id]).fetchone()
@@ -766,11 +782,11 @@ def create_project(body: ProjectIn, s=Session):
     ensure_client(db, body.client_id)
     row = db.execute(
         "INSERT INTO project(code, name, client_id, contract_value, contract_date, vat_regime, "
-        "retention_pct, tashwin_pct, site_location, ipc_vat_inclusive) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        "retention_pct, tashwin_pct, site_location, ipc_vat_inclusive, ipc_vat_mode, ipc_vat_base) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
         [body.code.strip(), body.name.strip(), body.client_id, body.contract_value, body.contract_date,
          body.vat_regime, body.retention_pct, body.tashwin_pct, clean(body.site_location),
-         body.ipc_vat_inclusive]).fetchone()
+         body.ipc_vat_inclusive, body.ipc_vat_mode, body.ipc_vat_base]).fetchone()
     return db.execute(PROJECT_SELECT + " WHERE p.id = %s", [row["id"]]).fetchone()
 
 @app.put("/projects/{project_id}")
@@ -781,11 +797,12 @@ def update_project(project_id: int, body: ProjectIn, s=Session):
     # حالة العقد لا تُعدّل من هنا: لها مسار المراجعة والاعتماد الخاص بها
     row = db.execute(
         "UPDATE project SET code=%s, name=%s, client_id=%s, contract_value=%s, contract_date=%s, "
-        "vat_regime=%s, retention_pct=%s, tashwin_pct=%s, site_location=%s, ipc_vat_inclusive=%s "
+        "vat_regime=%s, retention_pct=%s, tashwin_pct=%s, site_location=%s, ipc_vat_inclusive=%s, "
+        "ipc_vat_mode=%s, ipc_vat_base=%s "
         "WHERE id=%s RETURNING id",
         [body.code.strip(), body.name.strip(), body.client_id, body.contract_value, body.contract_date,
          body.vat_regime, body.retention_pct, body.tashwin_pct, clean(body.site_location),
-         body.ipc_vat_inclusive, project_id]).fetchone()
+         body.ipc_vat_inclusive, body.ipc_vat_mode, body.ipc_vat_base, project_id]).fetchone()
     if not row:
         raise HTTPException(404, "المشروع غير موجود")
     return db.execute(PROJECT_SELECT + " WHERE p.id = %s", [project_id]).fetchone()

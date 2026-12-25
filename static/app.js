@@ -414,7 +414,15 @@ async function screenDocDetail(id) {
             <td colspan="4">إجمالي الاستقطاعات (حالي)</td>
             <td class="num">${bdi(fmt(d.deductions_total))}</td>
             <td class="num">صافي المستحق: ${bdi(fmt(d.net_amount))}</td>
-          </tr></tbody>
+          </tr>
+          ${(d.totals && +d.totals.vat > 0) ? `<tr style="font-weight:700">
+            <td colspan="4">ض.ق.م ${bdi(fmt((+d.totals.rate || 0) * 100, 0))}% (تُضاف على المستخلص)</td>
+            <td class="num">${bdi(fmt(d.totals.vat))}</td>
+            <td class="num">الإجمالي المستحق: ${bdi(fmt(d.totals.total_due))}</td>
+          </tr>` : ''}
+          ${(d.totals && +d.totals.vat === 0 && d.document.doc_type === 'IPC') ? `<tr>
+            <td colspan="6" class="muted">بدون ض.ق.م — يتحملها المقاول العام طبقاً للنظام القديم</td>
+          </tr>` : ''}</tbody>
         </table></div>
       </div>` : ''}
       <div class="card pad">
@@ -852,11 +860,17 @@ const MD = {
              {n: 'retention_pct', l: 'نسبة المحتجزات %', t: 'number', step: '0.01', min: '0', max: '100'},
              {n: 'tashwin_pct', l: 'نسبة التشوينات %', t: 'number', step: '0.01', min: '0', max: '100'},
              {n: 'site_location', l: 'موقع العمل'},
-             {n: 'ipc_vat_inclusive', l: 'المستخلصات شاملة ض.ق.م', t: 'check'}],
+             {n: 'ipc_vat_mode', l: 'ض.ق.م على المستخلص', t: 'select', r: 1,
+              o: () => [['none', 'بدون ض.ق.م — يتحملها المقاول العام'], ['standard_14', 'ض.ق.م 14% تُضاف على المستخلص']]},
+             {n: 'ipc_vat_base', l: 'وعاء الضريبة (لو فيه ض.ق.م)', t: 'select',
+              o: () => [['gross', 'الإجمالي قبل الاستقطاعات'], ['net', 'الصافي بعد الاستقطاعات']]},
+             {n: 'ipc_vat_inclusive', l: 'مبالغ المستخلص شاملة الضريبة', t: 'check'}],
     label: r => `${r.code} — ${r.name}`,
     cols: [['code', 'الكود', r => r.code], ['name', 'المشروع', r => r.name], ['client_name', 'العميل', r => r.client_name || '—'],
            ['contract_value', 'القيمة', r => fmt(r.contract_value)], ['contract_status', 'العقد', r => r.contract_status === 'approved' ? 'معتمد' : 'تحت المراجعة'],
-           ['ipc_vat_inclusive', 'الضريبة', r => r.ipc_vat_inclusive ? 'شاملة' : 'غير شاملة']]},
+           ['ipc_vat_mode', 'ض.ق.م المستخلص', r => r.ipc_vat_mode === 'standard_14'
+              ? (r.ipc_vat_inclusive ? 'شاملة (تُستخرج)' : (r.ipc_vat_base === 'net' ? '14% على الصافي' : '14% على الإجمالي'))
+              : 'بدون — على المقاول العام']]},
   items: {title: 'الأصناف', path: '/items', key: 'code',
     fields: [{n: 'code', l: 'الكود', r: 1}, {n: 'name', l: 'الاسم', r: 1}, {n: 'uom', l: 'وحدة القياس', r: 1},
              {n: 'category', l: 'المجموعة', list: 'categories'},
@@ -1536,6 +1550,9 @@ function printIpc(d, x) {
       </tbody>
     </table>
     <div class="ps-net">صافي المستحق: <b>${bdi(fmt(net))}</b> ج.م</div>
+    ${(d.totals && +d.totals.vat > 0) ? `<div class="ps-net" style="margin-top:4px">
+      ض.ق.م ${bdi(fmt((+d.totals.rate || 0) * 100, 0))}%: <b>${bdi(fmt(d.totals.vat))}</b> ج.م —
+      الإجمالي المستحق: <b>${bdi(fmt(d.totals.total_due))}</b> ج.م</div>` : ''}
     <div class="ps-actions">
       <button class="btn" onclick="window.print()">طباعة / حفظ PDF</button>
       <button class="btn ghost" onclick="this.closest('.print-sheet').remove()">إغلاق</button>
