@@ -134,6 +134,9 @@ const NAV = [
   {hash: '#/purchasing', key: 'purchasing', label: 'المشتريات', icon: ico.cart},
   {hash: '#/stock', key: 'stock', label: 'المخزون', icon: ico.box},
   {hash: '#/accounts', key: 'accounts', label: 'الحسابات', icon: ico.tree},
+  {hash: '#/tax', key: 'tax', label: 'الضرائب', icon: ico.cash},
+  {hash: '#/treasury', key: 'treasury', label: 'الخزينة', icon: ico.trend},
+  {hash: '#/accounting', key: 'accounting', label: 'المحاسبة', icon: ico.clock},
   {hash: '#/reports', key: 'reports', label: 'التقارير', icon: ico.reports},
   {hash: '#/master/parties', key: 'master', label: 'البيانات الأساسية', icon: ico.master},
   {hash: '#/settings', key: 'settings', label: 'الإعدادات', icon: ico.settings}
@@ -183,6 +186,9 @@ function route() {
     if (a === 'projects') return screenProjects();
     if (a === 'master') return screenMaster(b || 'parties');
     if (a === 'accounts') return screenAccounts();
+    if (a === 'tax') return screenTax(b || 'VAT');
+    if (a === 'treasury') return screenTreasury(b || 'cashflow');
+    if (a === 'accounting') return screenAccounting(b || 'journal');
     if (a === 'reports') return screenReports();
     if (a === 'users') return screenUsers();
     if (a === 'settings') return screenSettings();
@@ -1630,4 +1636,458 @@ async function screenAccounts() {
   $('#acc-expand').onclick = () => { accState.rows.forEach(r => accState.open.add(r.code)); draw(); };
   $('#acc-collapse').onclick = () => { accState.open.clear(); draw(); };
   draw();
+}
+
+/* ============================================================
+   الضرائب
+   ============================================================ */
+const taxState = {year: new Date().getFullYear(), open: null, lines: null};
+const TAX_ST = {settled: ['posted', 'مسدد'], due: ['approved', 'مستحق'], late: ['draft', 'متأخر']};
+const taxChip = st => { const [c, l] = TAX_ST[st] || ['muted', st]; return `<span class="chip ${c}">${l}</span>`; };
+const mLabel = v => { const [y, m] = String(v).split('-'); return `${m}/${y}`; };
+
+async function screenTax(kind) {
+  const year = taxState.year;
+  const d = await api(`/api/tax/summary?year=${year}`);
+  const types = d.taxes || [];
+  const cur = types.find(t => t.key === kind) || types[0];
+  const years = [year - 1, year, year + 1];
+  const lateList = types.filter(t => t.periods.some(p => p.status === 'late'));
+  const dueList = types.flatMap(t => t.periods.filter(p => p.status === 'due')
+    .map(p => ({...p, name: t.name, key: t.key}))).sort((a, b) => a.due_date.localeCompare(b.due_date));
+  const outstanding = types.reduce((s, t) => s + Math.max(0, t.outstanding), 0);
+
+  shell('tax', `<div class="title">الضرائب <small>الإقرارات والمستحق وتاريخ الاستحقاق</small></div>
+    <div class="btn-row"><label class="field" style="margin:0;min-width:110px"><span>السنة</span>
+      <select id="tax-year">${years.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></label></div>`,
+    `<div class="kpis">
+      ${kpi('إجمالي المستحق', bdi(fmt(outstanding)), 'على كل أنواع الضرائب', ico.cash, outstanding > 0 ? 'warn' : '')}
+      ${kpi('إقرارات متأخرة', String(lateList.length), lateList.map(t => t.name).join('، ') || 'لا يوجد', ico.clock, lateList.length ? 'bad' : '')}
+      ${kpi('أقرب استحقاق', dueList[0] ? bdi(fmtDate(dueList[0].due_date)) : '—', dueList[0] ? dueList[0].name : 'لا يوجد مستحق', ico.trend)}
+    </div>
+    <div class="btn-row" style="margin-bottom:10px">
+      ${types.map(t => `<a class="btn sm ${t.key === cur.key ? '' : 'soft'}" href="#/tax/${t.key}">${esc(t.name)}</a>`).join('')}
+    </div>
+    <div class="card pad" style="margin-bottom:10px">
+      <div class="section-title" style="margin-top:0">${esc(cur.name)} <span class="tag">${esc(cur.form)}</span></div>
+      <div class="tag">الاستحقاق: ${cur.rule.period_type === 'monthly' ? 'شهري' : cur.rule.period_type === 'quarterly' ? 'ربع سنوي' : 'سنوي'}
+        — يوم ${cur.rule.due_day || 'آخر الشهر'} بعد ${cur.rule.month_offset} شهر</div>
+      ${cur.rule.notes ? `<div class="tag" style="margin-top:6px">${esc(cur.rule.notes)}</div>` : ''}
+      <div class="tag" style="margin-top:6px">الحسابات: ${cur.accounts.payable.map(c => bdi(c)).join('، ')}${cur.accounts.offset.length ? ' — مقابل: ' + cur.accounts.offset.map(c => bdi(c)).join('، ') : ''}</div>
+    </div>
+    ${cur.has_data ? '' : `<div class="alert" style="margin-bottom:10px">لا توجد قيود على حسابات هذا الإقرار بعد — الإقرار يظهر بأصفار.
+      ${cur.needs.length ? '<br>المطلوب في الموديل: ' + cur.needs.map(esc).join(' • ') : ''}</div>`}
+    <div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>الفترة</th><th>الاستحقاق</th><th>المستحق عن الفترة</th><th class="hide-sm">المسدد</th><th>الرصيد</th><th>الحالة</th></tr></thead>
+      <tbody>${cur.periods.map((p, i) => `<tr class="tax-row" data-i="${i}" style="cursor:pointer">
+        <td>${bdi(mLabel(p.from))}${cur.rule.period_type !== 'monthly' ? ' — ' + bdi(mLabel(p.to)) : ''}</td>
+        <td>${bdi(fmtDate(p.due_date))}</td>
+        <td class="num">${bdi(fmt(p.net))}</td>
+        <td class="num hide-sm">${bdi(fmt(p.paid))}</td>
+        <td class="num"><b>${bdi(fmt(p.balance))}</b></td>
+        <td>${taxChip(p.status)}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <div id="tax-detail" style="margin-top:12px"></div>`);
+
+  $('#tax-year').onchange = e => { taxState.year = +e.target.value; route(); };
+  $$('.tax-row').forEach(tr => tr.onclick = () => {
+    const p = cur.periods[+tr.dataset.i];
+    showTaxDetail(cur, p);
+  });
+}
+
+async function showTaxDetail(t, p) {
+  const host = $('#tax-detail');
+  host.innerHTML = `<div class="card pad"><div class="skeleton"></div></div>`;
+  const d = await api(`/api/tax/details?key=${encodeURIComponent(t.key)}&date_from=${p.from}&date_to=${p.to}`);
+  const lines = d.lines || [];
+  host.innerHTML = `<div class="card pad">
+    <div class="section-title" style="margin-top:0">تفصيل ${esc(t.name)} — ${bdi(mLabel(p.from))}${p.from !== p.to ? ' إلى ' + bdi(mLabel(p.to)) : ''}</div>
+    <div class="btn-row" style="margin-bottom:8px">
+      <span class="tag">مدين: <b>${bdi(fmt(d.totals.debit))}</b></span>
+      <span class="tag">دائن: <b>${bdi(fmt(d.totals.credit))}</b></span>
+    </div>
+    ${lines.length ? `<div class="table-wrap"><table class="data">
+      <thead><tr><th>التاريخ</th><th>المستند</th><th>الحساب</th><th>الطرف</th><th>مدين</th><th>دائن</th></tr></thead>
+      <tbody>${lines.map(l => `<tr>
+        <td>${bdi(fmtDate(l.entry_date))}</td>
+        <td>${l.document_id ? `<a href="#/documents/${l.document_id}">${bdi(l.doc_no || '—')}</a>` : '—'}</td>
+        <td>${bdi(l.account_code)} ${esc(l.account_name || '')}</td>
+        <td>${esc(l.party_name || '—')}</td>
+        <td class="num">${+l.debit ? bdi(fmt(l.debit)) : '—'}</td>
+        <td class="num">${+l.credit ? bdi(fmt(l.credit)) : '—'}</td>
+      </tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد حركات على حسابات هذا الإقرار في الفترة', 'الحركات تظهر بعد ترحيل المستندات المرتبطة')}
+  </div>`;
+}
+
+/* ============================================================
+   الخزينة: التدفقات النقدية — الشيكات — الموازنة
+   ============================================================ */
+const trState = {year: new Date().getFullYear(), dir: '', status: '', form: false,
+  project: null, bmonth: today().slice(0, 7), rows: []};
+const TREASURY_TABS = [['cashflow', 'التدفقات النقدية'], ['cheques', 'الشيكات'], ['budget', 'الموازنة الشهرية']];
+const CHQ_STATUS = {under_collection: ['approved', 'تحت التحصيل'], collected: ['posted', 'محصَّل'],
+  bounced: ['draft', 'مرتدة'], cancelled: ['muted', 'ملغى'], issued: ['approved', 'صادر'],
+  paid: ['posted', 'مدفوع']};
+
+async function screenTreasury(kind) {
+  const tab = TREASURY_TABS.some(t => t[0] === kind) ? kind : 'cashflow';
+  shell('treasury', `<div class="title">الخزينة <small>النقد والتدفقات والشيكات والموازنة</small></div>
+    <div class="btn-row">${TREASURY_TABS.map(t =>
+      `<a class="btn sm ${tab === t[0] ? '' : 'soft'}" href="#/treasury/${t[0]}">${esc(t[1])}</a>`).join('')}</div>`,
+    `<div id="tr-body"><div class="card pad"><div class="skeleton"></div></div></div>`);
+  if (tab === 'cashflow') return treasuryCashflow();
+  if (tab === 'cheques') return treasuryCheques();
+  return treasuryBudget();
+}
+
+async function treasuryCashflow() {
+  const year = trState.year;
+  const d = await api(`/api/reports/cash-flow?year=${year}`);
+  const t = d.totals || {};
+  $('#tr-body').innerHTML = `
+    <div class="card pad" style="margin-bottom:10px"><label class="field" style="margin:0;max-width:150px"><span>السنة</span>
+      <select id="cf-year">${[year - 1, year, year + 1].map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></label></div>
+    <div class="kpis">
+      ${kpi('رصيد النقد أول الفترة', bdi(fmt(d.opening)), fmtDate(d.date_from), ico.cash)}
+      ${kpi('المتحصل', bdi(fmt((t.operating_in || 0) + (t.investing_in || 0) + (t.financing_in || 0))), 'كل الأنشطة', ico.trend, 'ok')}
+      ${kpi('المدفوع', bdi(fmt((t.operating_out || 0) + (t.investing_out || 0) + (t.financing_out || 0))), 'كل الأنشطة', ico.trend)}
+      ${kpi('صافي الحركة', bdi(fmt(t.net)), 'آخر الفترة ' + fmt(d.closing), ico.cash, (t.net || 0) < 0 ? 'bad' : 'ok')}
+    </div>
+    <div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>الشهر</th><th>تشغيلي</th><th>استثماري</th><th class="hide-sm">تمويلي</th><th>صافي</th><th>الرصيد</th></tr></thead>
+      <tbody>${(d.months || []).map(m => `<tr>
+        <td>${bdi(mLabel(m.month))}</td>
+        <td class="num">${bdi(fmt(m.operating_net))}</td>
+        <td class="num">${bdi(fmt(m.investing_net))}</td>
+        <td class="num hide-sm">${bdi(fmt(m.financing_net))}</td>
+        <td class="num"><b>${bdi(fmt(m.net))}</b></td>
+        <td class="num">${bdi(fmt(m.closing))}</td>
+      </tr>`).join('')}</tbody>
+      <tfoot><tr><td>الإجمالي</td><td class="num">${bdi(fmt((t.operating_in || 0) - (t.operating_out || 0)))}</td>
+        <td class="num">${bdi(fmt((t.investing_in || 0) - (t.investing_out || 0)))}</td>
+        <td class="num hide-sm">${bdi(fmt((t.financing_in || 0) - (t.financing_out || 0)))}</td>
+        <td class="num">${bdi(fmt(t.net))}</td><td class="num">${bdi(fmt(d.closing))}</td></tr></tfoot>
+    </table></div>
+    <div class="tag" style="margin-top:8px">${esc(d.note || '')}</div>`;
+  $('#cf-year').onchange = e => { trState.year = +e.target.value; route(); };
+}
+
+async function treasuryCheques() {
+  const q = new URLSearchParams({direction: trState.dir, status: trState.status});
+  const d = await api('/api/cheques?' + q);
+  trState.rows = d.cheques || [];
+  const s = d.summary || {};
+  const dirBtn = (v, l) => `<button class="btn sm ${trState.dir === v ? '' : 'soft'}" data-dir="${v}">${l}</button>`;
+  $('#tr-body').innerHTML = `
+    <div class="kpis">
+      ${kpi('تحت التحصيل', bdi(fmt(s.in_under_collection)), 'شيكات واردة لم تُحصَّل', ico.clock)}
+      ${kpi('محصَّلة', bdi(fmt(s.in_collected)), 'دخلت الخزينة', ico.check, 'ok')}
+      ${kpi('صادرة مستحقة', bdi(fmt(s.out_issued)), (s.out_overdue_count || 0) + ' شيك متأخر بمبلغ ' + fmt(s.out_overdue), ico.cash, (s.out_overdue_count || 0) ? 'bad' : '')}
+      ${kpi('مرتدة', bdi(fmt(s.in_bounced)), 'شيكات واردة مرتجعة', ico.trend, s.in_bounced ? 'bad' : '')}
+    </div>
+    <div class="btn-row" style="margin-bottom:10px">
+      ${dirBtn('', 'الكل')} ${dirBtn('in', 'واردة')} ${dirBtn('out', 'صادرة')}
+      <button class="btn sm ghost" id="chq-new">${ico.plus} شيك جديد</button>
+    </div>
+    <div id="chq-form"></div>
+    ${trState.rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>الاستحقاق</th><th>النوع</th><th>رقم الشيك</th><th class="hide-sm">البنك</th><th>الطرف</th>
+        <th>المبلغ</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>${trState.rows.map((c, i) => {
+        const [cls, lbl] = CHQ_STATUS[c.status] || ['muted', c.status];
+        const act = c.direction === 'in'
+          ? (c.status === 'under_collection' ? `<button class="btn sm soft" data-set="${i}" data-st="collected">تحصيل</button>
+             <button class="btn sm soft" data-set="${i}" data-st="bounced">ارتداد</button>` : '')
+          : (c.status === 'issued' ? `<button class="btn sm soft" data-set="${i}" data-st="paid">سداد</button>` : '');
+        return `<tr>
+          <td>${bdi(fmtDate(c.due_date))}</td>
+          <td>${c.direction === 'in' ? 'واردة' : 'صادرة'}</td>
+          <td>${bdi(c.cheque_no)}</td>
+          <td class="hide-sm">${esc(c.bank_name || '—')}</td>
+          <td>${esc(c.party_name || '—')}</td>
+          <td class="num">${bdi(fmt(c.amount))}</td>
+          <td><span class="chip ${cls}">${lbl}</span></td>
+          <td>${act}</td>
+        </tr>`;
+      }).join('')}</tbody></table></div>`
+      : emptyState('لا توجد شيكات مسجلة', 'أضف شيكاً واردا أو صادرا من الزر أعلاه')}`;
+
+  $$('[data-dir]').forEach(b => b.onclick = () => { trState.dir = b.dataset.dir; route(); });
+  $('#chq-new').onclick = () => chequeForm(d);
+  $$('[data-set]').forEach(b => b.onclick = async () => {
+    const c = trState.rows[+b.dataset.set];
+    try {
+      await api(`/api/cheques/${c.id}`, {method: 'PUT', body: {
+        direction: c.direction, cheque_no: c.cheque_no, bank_name: c.bank_name, party_id: c.party_id,
+        project_id: c.project_id, amount: c.amount, issue_date: fmtDate(c.issue_date),
+        due_date: fmtDate(c.due_date), status: b.dataset.st, notes: c.notes}});
+      toast('تم تحديث حالة الشيك'); route();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
+function chequeForm(d) {
+  const host = $('#chq-form');
+  host.innerHTML = `<div class="card pad" style="margin-bottom:10px">
+    <div class="section-title" style="margin-top:0">شيك جديد</div>
+    <div class="field-row">
+      <label class="field"><span>النوع</span><select id="c-dir"><option value="in">وارد</option><option value="out">صادر</option></select></label>
+      <label class="field"><span>رقم الشيك</span><input id="c-no" placeholder="123456"></label>
+      <label class="field"><span>البنك</span><input id="c-bank" placeholder="اسم البنك"></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>الطرف</span><select id="c-party"><option value="">—</option>
+        ${(d.parties || []).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>المشروع</span><select id="c-proj"><option value="">—</option>
+        ${(d.projects || []).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>المبلغ</span><input id="c-amt" type="number" step="0.01" min="0" inputmode="decimal"></label>
+      <label class="field"><span>تاريخ الإصدار</span><input id="c-issue" type="date" value="${today()}"></label>
+      <label class="field"><span>تاريخ الاستحقاق</span><input id="c-due" type="date" value="${today()}"></label>
+    </div>
+    <label class="field"><span>ملاحظات</span><input id="c-notes" placeholder="اختياري"></label>
+    <div class="btn-row"><button class="btn" id="c-save">حفظ الشيك</button>
+      <button class="btn soft" id="c-cancel">إلغاء</button></div>
+  </div>`;
+  $('#c-cancel').onclick = () => { host.innerHTML = ''; };
+  $('#c-save').onclick = async () => {
+    const body = {
+      direction: $('#c-dir').value, cheque_no: $('#c-no').value.trim(), bank_name: $('#c-bank').value.trim() || null,
+      party_id: $('#c-party').value ? +$('#c-party').value : null,
+      project_id: $('#c-proj').value ? +$('#c-proj').value : null,
+      amount: Number($('#c-amt').value || 0), issue_date: $('#c-issue').value, due_date: $('#c-due').value,
+      notes: $('#c-notes').value.trim() || null
+    };
+    if (!body.cheque_no) return toast('رقم الشيك مطلوب', 'err');
+    if (!(body.amount > 0)) return toast('المبلغ لازم يكون أكبر من صفر', 'err');
+    try { await api('/api/cheques', {method: 'POST', body}); toast('تم حفظ الشيك'); route(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+async function treasuryBudget() {
+  const projs = await api('/api/lookups');
+  const list = projs.projects || [];
+  const pid = trState.project || (list[0] && list[0].id);
+  trState.project = pid;
+  if (!pid) { $('#tr-body').innerHTML = emptyState('لا توجد مشروعات', 'أضف مشروعاً أولاً'); return; }
+  const d = await api(`/api/budget?project_id=${pid}&year=${trState.year}`);
+  const t = d.totals || {};
+  const monthRows = d.rows.filter(r => r.month === trState.bmonth);
+  $('#tr-body').innerHTML = `
+    <div class="card pad" style="margin-bottom:10px"><div class="field-row">
+      <label class="field"><span>المشروع</span><select id="b-proj">${list.map(p =>
+        `<option value="${p.id}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>السنة</span><select id="b-year">${[trState.year - 1, trState.year, trState.year + 1]
+        .map(y => `<option ${y === trState.year ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+      <label class="field"><span>الشهر</span><select id="b-month">${Array.from({length: 12}, (_, i) => {
+        const m = `${trState.year}-${String(i + 1).padStart(2, '0')}`;
+        return `<option value="${m}" ${m === trState.bmonth ? 'selected' : ''}>${mLabel(m)}</option>`;}).join('')}</select></label>
+    </div></div>
+    <div class="kpis">
+      ${kpi('التقديري للسنة', bdi(fmt(t.estimated)), 'موازنة ' + trState.year, ico.reports)}
+      ${kpi('الفعلي للسنة', bdi(fmt(t.actual)), 'من القيود المرحّلة', ico.trend, 'ok')}
+      ${kpi('الفرق', bdi(fmt(t.variance)), t.pct == null ? 'لا توجد موازنة' : 'نسبة الصرف ' + fmt(t.pct, 1) + '%',
+        ico.cash, (t.variance || 0) > 0 ? 'bad' : 'ok')}
+    </div>
+    <div class="card table-wrap" style="margin-bottom:12px"><table class="data docs-table">
+      <thead><tr><th>الشهر</th><th>تقديري</th><th>فعلي</th><th>الفرق</th></tr></thead>
+      <tbody>${(d.months || []).map(m => `<tr>
+        <td>${bdi(mLabel(m.month))}</td><td class="num">${bdi(fmt(m.estimated))}</td>
+        <td class="num">${bdi(fmt(m.actual))}</td>
+        <td class="num">${bdi(fmt(m.variance))}</td></tr>`).join('')}</tbody></table></div>
+    <div class="card pad" style="margin-bottom:10px">
+      <div class="section-title" style="margin-top:0">بنود ${bdi(mLabel(trState.bmonth))}</div>
+      <div class="field-row">
+        <label class="field"><span>الحساب</span><select id="b-acc">${(d.accounts || []).map(a =>
+          `<option value="${a.code}">${bdi(a.code)} — ${esc(a.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>المبلغ التقديري</span><input id="b-amt" type="number" step="0.01" inputmode="decimal" placeholder="0 = حذف"></label>
+      </div>
+      <button class="btn sm" id="b-save">حفظ البند</button>
+    </div>
+    ${monthRows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>الحساب</th><th>تقديري</th><th>فعلي</th><th>الفرق</th><th class="hide-sm">%</th></tr></thead>
+      <tbody>${monthRows.map(r => `<tr>
+        <td>${bdi(r.account_code)} ${esc(r.account_name)}</td>
+        <td class="num">${bdi(fmt(r.estimated))}</td>
+        <td class="num">${bdi(fmt(r.actual))}</td>
+        <td class="num">${bdi(fmt(r.variance))}</td>
+        <td class="num hide-sm">${r.pct == null ? '—' : bdi(fmt(r.pct, 1))}</td></tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد بنود في هذا الشهر', 'أدخل المبلغ التقديري للحساب لحفظه')}`;
+  $('#b-proj').onchange = e => { trState.project = +e.target.value; route(); };
+  $('#b-year').onchange = e => { trState.year = +e.target.value; route(); };
+  $('#b-month').onchange = e => { trState.bmonth = e.target.value; route(); };
+  $('#b-save').onclick = async () => {
+    try {
+      await api('/api/budget', {method: 'POST', body: {
+        project_id: pid, account_code: $('#b-acc').value, period_month: trState.bmonth + '-01',
+        amount: Number($('#b-amt').value || 0)}});
+      toast('تم حفظ الموازنة'); route();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+/* ============================================================
+   المحاسبة: دفتر اليومية — الأستاذ العام — الإقفال الشهري
+   ============================================================ */
+const accState2 = {from: today().slice(0, 4) + '-01-01', to: today(), q: '', status: '', code: '', open: null};
+const ACC_TABS = [['journal', 'دفتر اليومية'], ['ledger', 'الأستاذ العام'], ['closing', 'الإقفال الشهري']];
+
+async function screenAccounting(kind) {
+  const tab = ACC_TABS.some(t => t[0] === kind) ? kind : 'journal';
+  shell('accounting', `<div class="title">المحاسبة <small>القيود والأستاذ والإقفال</small></div>
+    <div class="btn-row">${ACC_TABS.map(t =>
+      `<a class="btn sm ${tab === t[0] ? '' : 'soft'}" href="#/accounting/${t[0]}">${esc(t[1])}</a>`).join('')}</div>`,
+    `<div id="ac-body"><div class="card pad"><div class="skeleton"></div></div></div>`);
+  if (tab === 'journal') return accountingJournal();
+  if (tab === 'ledger') return accountingLedger();
+  return accountingClosing();
+}
+
+async function accountingJournal() {
+  const qs = new URLSearchParams({date_from: accState2.from, date_to: accState2.to,
+    q: accState2.q, status: accState2.status});
+  const d = await api('/api/journal?' + qs);
+  const rows = d.entries || [];
+  $('#ac-body').innerHTML = `
+    <div class="card pad" style="margin-bottom:10px">
+      <div class="field-row">
+        <label class="field"><span>من تاريخ</span><input id="j-from" type="date" value="${accState2.from}"></label>
+        <label class="field"><span>إلى تاريخ</span><input id="j-to" type="date" value="${accState2.to}"></label>
+        <label class="field"><span>بحث</span><input id="j-q" placeholder="رقم المستند أو البيان" value="${esc(accState2.q)}"></label>
+        <label class="field"><span>الحالة</span><select id="j-status">
+          <option value="">الكل</option>
+          ${['draft', 'approved', 'posted'].map(s => `<option value="${s}" ${accState2.status === s ? 'selected' : ''}>${DOC_STATUS[s]}</option>`).join('')}
+        </select></label>
+      </div>
+    </div>
+    <div class="btn-row" style="margin-bottom:8px">
+      <span class="tag">إجمالي مدين: <b>${bdi(fmt(d.totals.debit))}</b></span>
+      <span class="tag">إجمالي دائن: <b>${bdi(fmt(d.totals.credit))}</b></span>
+      <span class="tag">عدد القيود: ${rows.length}</span>
+    </div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>التاريخ</th><th>القيد</th><th>المستند</th><th class="hide-sm">المشروع</th><th>المبلغ</th><th>الحالة</th></tr></thead>
+      <tbody>${rows.map(e => `<tr class="j-row" data-id="${e.id}" style="cursor:pointer">
+        <td>${bdi(fmtDate(e.entry_date))}</td>
+        <td>#${e.id}</td>
+        <td><a href="#/documents/${e.document_id}">${bdi(e.doc_no || '—')}</a> <span class="tag">${esc(DOC_LABEL[e.doc_type] || e.doc_type)}</span></td>
+        <td class="hide-sm">${esc(e.project_name || '—')}</td>
+        <td class="num">${bdi(fmt(e.total))}</td>
+        <td>${chip(e.status)}</td>
+      </tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد قيود في الفترة', 'تظهر القيود بعد إنشاء المستندات وترحيلها')}
+    <div id="j-detail" style="margin-top:12px"></div>`;
+  const reload = () => {
+    accState2.from = $('#j-from').value; accState2.to = $('#j-to').value;
+    accState2.q = $('#j-q').value.trim(); accState2.status = $('#j-status').value; route();
+  };
+  $('#j-from').onchange = reload; $('#j-to').onchange = reload;
+  $('#j-status').onchange = reload;
+  $('#j-q').onkeydown = e => { if (e.key === 'Enter') reload(); };
+  $$('.j-row').forEach(tr => tr.onclick = () => journalDetail(+tr.dataset.id));
+}
+
+async function journalDetail(id) {
+  const host = $('#j-detail');
+  host.innerHTML = `<div class="card pad"><div class="skeleton"></div></div>`;
+  const d = await api(`/api/journal/${id}`);
+  const e = d.entry, lines = d.lines || [];
+  host.innerHTML = `<div class="card pad">
+    <div class="section-title" style="margin-top:0">قيد #${e.id} — ${bdi(fmtDate(e.entry_date))} ${chip(e.status)}</div>
+    <div class="btn-row" style="margin-bottom:8px">
+      <span class="tag">المستند: ${bdi(e.doc_no || '—')}</span>
+      <span class="tag">مدين: <b>${bdi(fmt(d.totals.debit))}</b></span>
+      <span class="tag">دائن: <b>${bdi(fmt(d.totals.credit))}</b></span>
+      ${e.project_name ? `<span class="tag">${esc(e.project_name)}</span>` : ''}
+    </div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>الحساب</th><th class="hide-sm">الطرف</th><th class="hide-sm">المشروع</th><th>مدين</th><th>دائن</th></tr></thead>
+      <tbody>${lines.map(l => `<tr>
+        <td>${bdi(l.account_code)} ${esc(l.account_name)}</td>
+        <td class="hide-sm">${esc(l.party_name || '—')}</td>
+        <td class="hide-sm">${esc(l.project_name || '—')}</td>
+        <td class="num">${+l.debit ? bdi(fmt(l.debit)) : '—'}</td>
+        <td class="num">${+l.credit ? bdi(fmt(l.credit)) : '—'}</td>
+      </tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="${3}" class="hide-sm">الإجمالي</td><td colspan="1" class="num">${bdi(fmt(d.totals.debit))}</td>
+        <td class="num">${bdi(fmt(d.totals.credit))}</td></tr></tfoot>
+    </table></div>
+    <div class="btn-row" style="margin-top:8px"><a class="btn sm soft" href="#/documents/${e.document_id}">فتح المستند</a></div>
+  </div>`;
+}
+
+async function accountingLedger() {
+  const accs = await api('/api/accounts');
+  const list = (accs.accounts || []).filter(a => a.is_postable);
+  const code = accState2.code || list[0]?.code || '';
+  accState2.code = code;
+  const from = accState2.from, to = accState2.to;
+  const d = await api(`/api/account-ledger?code=${encodeURIComponent(code)}&date_from=${from}&date_to=${to}`);
+  const lines = d.lines || [];
+  $('#ac-body').innerHTML = `
+    <div class="card pad" style="margin-bottom:10px">
+      <div class="field-row">
+        <label class="field"><span>الحساب</span><select id="l-code">${list.map(a =>
+          `<option value="${a.code}" ${a.code === code ? 'selected' : ''}>${bdi(a.code)} — ${esc(a.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>من</span><input id="l-from" type="date" value="${from}"></label>
+        <label class="field"><span>إلى</span><input id="l-to" type="date" value="${to}"></label>
+      </div>
+    </div>
+    <div class="card pad" style="margin-bottom:10px">
+      <div class="section-title" style="margin-top:0">${bdi(code)} — ${esc(d.account?.name || '')}</div>
+      <div class="btn-row">
+        <span class="tag">افتتاحي: <b>${bdi(fmt(d.opening))}</b></span>
+        <span class="tag">مدين: <b>${bdi(fmt(d.period_debit))}</b></span>
+        <span class="tag">دائن: <b>${bdi(fmt(d.period_credit))}</b></span>
+        <span class="tag">ختامي: <b>${bdi(fmt(d.closing))}</b></span>
+      </div>
+    </div>
+    ${lines.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>التاريخ</th><th>قيد</th><th class="hide-sm">المشروع</th><th class="hide-sm">الطرف</th><th>مدين</th><th>دائن</th></tr></thead>
+      <tbody>${lines.map(l => `<tr>
+        <td>${bdi(fmtDate(l.entry_date))}</td><td>#${l.entry_id}</td>
+        <td class="hide-sm">${esc(l.project_name || '—')}</td>
+        <td class="hide-sm">${esc(l.party_name || '—')}</td>
+        <td class="num">${+l.debit ? bdi(fmt(l.debit)) : '—'}</td>
+        <td class="num">${+l.credit ? bdi(fmt(l.credit)) : '—'}</td></tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد حركات على هذا الحساب في الفترة', 'جرّب توسيع المدة')}`;
+  const reload = () => {
+    accState2.code = $('#l-code').value; accState2.from = $('#l-from').value;
+    accState2.to = $('#l-to').value; route();
+  };
+  $('#l-code').onchange = reload; $('#l-from').onchange = reload; $('#l-to').onchange = reload;
+}
+
+async function accountingClosing() {
+  const d = await api('/api/periods');
+  const rows = d.periods || [];
+  $('#ac-body').innerHTML = `
+    <div class="alert" style="margin-bottom:10px">الإقفال يمنع الترحيل داخل الفترة. لا يُقفل فترة فيها قيود غير مرحّلة.</div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>الفترة</th><th>من</th><th>إلى</th><th>قيود</th><th class="hide-sm">غير مرحّل</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>${rows.map(p => `<tr>
+        <td>#${p.id}</td>
+        <td>${bdi(fmtDate(p.start_date))}</td>
+        <td>${bdi(fmtDate(p.end_date))}</td>
+        <td class="num">${p.entries}</td>
+        <td class="num hide-sm">${p.unposted}</td>
+        <td>${p.is_open ? '<span class="chip approved">مفتوحة</span>' : '<span class="chip posted">مقفلة</span>'}</td>
+        <td>${p.is_open
+          ? `<button class="btn sm soft" data-close="${p.id}" ${p.unposted ? 'disabled' : ''}>إقفال</button>`
+          : `<button class="btn sm soft" data-open="${p.id}">فتح</button>`}</td>
+      </tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد فترات مالية', 'تُنشأ الفترات تلقائياً عند التهيئة')}`;
+  $$('[data-close]').forEach(b => b.onclick = async () => {
+    try { await api(`/api/periods/${b.dataset.close}/close`, {method: 'POST'}); toast('تم إقفال الفترة'); route(); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+  $$('[data-open]').forEach(b => b.onclick = async () => {
+    try { await api(`/api/periods/${b.dataset.open}/open`, {method: 'POST'}); toast('تم فتح الفترة'); route(); }
+    catch (e) { toast(e.message, 'err'); }
+  });
 }

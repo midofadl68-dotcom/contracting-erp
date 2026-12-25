@@ -918,5 +918,10 @@ def create_user(body: NewUser, s=Session):
                      [body.username, body.password, body.role]).fetchone()
     return {"id": row["id"], "username": body.username, "role": body.role}
 
+# وحدات إضافية: الضرائب والخزينة والموازنة ودفتر اليومية
+import finance_extra
+
+finance_extra.install(app)
+
 # يجب أن يبقى آخر سطر حتى لا يحجب مسارات الـ API
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

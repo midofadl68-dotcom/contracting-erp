@@ -1,0 +1,510 @@
+# -*- coding: utf-8 -*-
+"""الضرائب والخزينة والموازنة ودفتر اليومية — تُركَّب على تطبيق app.py عبر install(app).
+
+تُستدعى في آخر app.py قبل تركيب الملفات الساكنة:
+    import finance_extra; finance_extra.install(app)
+الدوال المشتركة (Session / require_finance) تُستورد من app لحظة التركيب لتجنّب الاستيراد الدائري.
+"""
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+# (المفتاح، الاسم، النموذج، حسابات مستحقة، حسابات مقابلة تُخصم)
+TAX_TYPES = [
+    ("VAT", "ضريبة القيمة المضافة", "نموذج 10", ["21301"], ["12501"]),
+    ("WITHHOLD", "الخصم والتحصيل تحت حساب الضريبة", "نموذج 41", ["21302"], ["12502"]),
+    ("PAYROLL", "ضريبة المرتبات", "سداد شهري", ["21303"], []),
+    ("SOCIAL", "التأمينات الاجتماعية", "سداد شهري", ["21306"], []),
+    ("STAMP", "ضريبة الدمغة", "شهري", ["21304"], []),
+    ("INCOME", "ضريبة الدخل", "إقرار سنوي", ["21305"], []),
+]
+TAX_NEEDS = {
+    "PAYROLL": ["سجل موظفين (أجر، بدلات، إعفاءات)", "دورة مرتب شهرية تُنشئ قيداً على 21303",
+                "كشف استقطاع ضريبة المرتبات لكل موظف"],
+    "SOCIAL": ["حصة العامل وحصة الشركة في التأمينات لكل موظف", "قيد شهري على 21306"],
+    "STAMP": ["ربط ضريبة الدمغة بمستندات العقود والمستخلصات"],
+    "INCOME": ["تسوية ضريبة الدخل السنوية على 21305 (دفعات مقدمة + مستحق)"],
+}
+
+
+def _add_months(d: date, n: int) -> date:
+    y = d.year + (d.month - 1 + n) // 12
+    m = (d.month - 1 + n) % 12 + 1
+    return date(y, m, 1)
+
+
+def _month_end(d: date) -> date:
+    return _add_months(d.replace(day=1), 1) - timedelta(days=1)
+
+
+def _due_date(period_end: date, rule: dict) -> date:
+    base = _add_months(period_end.replace(day=1), int(rule.get("month_offset") or 0))
+    last = _month_end(base)
+    day = int(rule.get("due_day") or 0) or last.day
+    return date(base.year, base.month, min(day, last.day))
+
+
+def _periods(year: int, period_type: str):
+    if period_type == "quarterly":
+        for q in range(4):
+            start = date(year, q * 3 + 1, 1)
+            yield start, _month_end(_add_months(start, 2))
+    elif period_type == "annual":
+        yield date(year, 1, 1), date(year, 12, 31)
+    else:
+        for m in range(1, 13):
+            start = date(year, m, 1)
+            yield start, _month_end(start)
+
+
+class TaxRuleIn(BaseModel):
+    tax_key: str
+    period_type: Literal["monthly", "quarterly", "annual"]
+    due_day: int = Field(ge=0, le=31)
+    month_offset: int = Field(ge=0, le=12)
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class ChequeIn(BaseModel):
+    direction: Literal["in", "out"]
+    cheque_no: str = Field(min_length=1, max_length=40)
+    bank_name: str | None = Field(default=None, max_length=120)
+    party_id: int | None = None
+    project_id: int | None = None
+    amount: Decimal = Field(gt=0)
+    issue_date: date
+    due_date: date
+    status: str | None = None
+    notes: str | None = Field(default=None, max_length=500)
+
+
+CHEQUE_STATUS = {
+    "in": {"under_collection": "تحت التحصيل", "collected": "محصَّل", "bounced": "مرتدة", "cancelled": "ملغى"},
+    "out": {"issued": "صادر", "paid": "مدفوع", "cancelled": "ملغى"},
+}
+
+
+class BudgetIn(BaseModel):
+    project_id: int
+    account_code: str = Field(min_length=3, max_length=10)
+    period_month: date
+    amount: Decimal
+
+
+def install(app):
+    from app import Session, require_finance
+
+    # ================= الضرائب =================
+    @app.get("/api/tax/summary")
+    def tax_summary(year: int | None = None, s=Session):
+        db, user = s
+        require_finance(user)
+        year = year or date.today().year
+        rules = {r["tax_key"]: r for r in db.execute("SELECT * FROM tax_due_rule").fetchall()}
+        codes = sorted({c for t in TAX_TYPES for c in t[3] + t[4]})
+        start, end = date(year, 1, 1), date(year, 12, 31)
+
+        def agg(lo: date, hi: date) -> dict:
+            rows = db.execute(
+                "SELECT l.account_code AS code, coalesce(sum(l.debit),0) AS dr, "
+                "  coalesce(sum(l.credit),0) AS cr FROM journal_line l "
+                "JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+                "WHERE l.account_code = ANY(%s) AND e.entry_date BETWEEN %s AND %s GROUP BY 1",
+                [codes, lo, hi]).fetchall()
+            return {r["code"]: (float(r["dr"]), float(r["cr"])) for r in rows}
+
+        prior = agg(date(1990, 1, 1), start - timedelta(days=1))
+        today = date.today()
+        taxes = []
+        for key, name, form, pay, off in TAX_TYPES:
+            rule = rules.get(key) or {"period_type": "monthly", "due_day": 15, "month_offset": 1}
+            balance = 0.0
+            for c in pay:
+                dr, cr = prior.get(c, (0, 0))
+                balance += cr - dr
+            for c in off:
+                dr, cr = prior.get(c, (0, 0))
+                balance -= dr - cr
+            periods, any_data = [], abs(balance) > 0.005
+            for ps, pe in _periods(year, rule["period_type"]):
+                a = agg(ps, pe)
+                outputs = sum(a.get(c, (0, 0))[1] for c in pay)
+                paid = sum(a.get(c, (0, 0))[0] for c in pay)
+                inputs = sum(a.get(c, (0, 0))[0] for c in off)
+                recovered = sum(a.get(c, (0, 0))[1] for c in off)
+                if outputs or paid or inputs or recovered:
+                    any_data = True
+                balance += outputs - paid - inputs + recovered
+                due = _due_date(pe, rule)
+                if abs(balance) < 0.005:
+                    status = "settled"
+                elif today > due:
+                    status = "late"
+                else:
+                    status = "due"
+                periods.append({"from": ps, "to": pe, "due_date": due, "outputs": outputs,
+                                "inputs": inputs, "paid": paid, "net": outputs - inputs,
+                                "balance": balance, "status": status, "days_left": (due - today).days})
+            taxes.append({"key": key, "name": name, "form": form, "rule": rule,
+                          "accounts": {"payable": pay, "offset": off}, "periods": periods,
+                          "outstanding": balance, "has_data": any_data,
+                          "needs": TAX_NEEDS.get(key, []) if not any_data else []})
+        return {"year": year, "today": today, "taxes": taxes}
+
+    @app.get("/api/tax/details")
+    def tax_details(key: str, date_from: date, date_to: date, s=Session):
+        db, user = s
+        require_finance(user)
+        t = next((x for x in TAX_TYPES if x[0] == key), None)
+        if not t:
+            raise HTTPException(404, "نوع الضريبة غير معروف")
+        rows = db.execute(
+            "SELECT e.id AS entry_id, e.entry_date, l.account_code, a.name AS account_name, "
+            "  l.debit, l.credit, pt.name AS party_name, pj.name AS project_name, "
+            "  d.doc_no, d.id AS document_id, d.doc_type "
+            "FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "JOIN account a ON a.code=l.account_code "
+            "LEFT JOIN party pt ON pt.id=l.party_id LEFT JOIN project pj ON pj.id=l.project_id "
+            "LEFT JOIN document d ON d.id=e.document_id "
+            "WHERE l.account_code = ANY(%s) AND e.entry_date BETWEEN %s AND %s "
+            "ORDER BY e.entry_date, e.id", [t[3] + t[4], date_from, date_to]).fetchall()
+        return {"key": key, "name": t[1], "lines": rows,
+                "totals": {"debit": sum(float(r["debit"]) for r in rows),
+                           "credit": sum(float(r["credit"]) for r in rows)}}
+
+    @app.put("/api/tax/rules")
+    def save_tax_rule(body: TaxRuleIn, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "تعديل قواعد الاستحقاق للمدير المالي أو مدير النظام")
+        db.execute("UPDATE tax_due_rule SET period_type=%s, due_day=%s, month_offset=%s, notes=%s "
+                   "WHERE tax_key=%s",
+                   [body.period_type, body.due_day, body.month_offset, body.notes, body.tax_key])
+        return {"ok": True}
+
+    # ================= التدفقات النقدية =================
+    def _bucket(code: str) -> str | None:
+        """تصنيف الحساب المقابل لحركة النقد: تشغيلي / استثماري / تمويلي."""
+        if code.startswith("121"):
+            return None
+        if code.startswith("111"):
+            return "investing"
+        if code.startswith("214") or code.startswith("3"):
+            return "financing"
+        return "operating"
+
+    @app.get("/api/reports/cash-flow")
+    def cash_flow(year: int | None = None, date_from: date | None = None,
+                  date_to: date | None = None, s=Session):
+        db, user = s
+        require_finance(user)
+        year = year or date.today().year
+        start = date_from or date(year, 1, 1)
+        end = date_to or date(year, 12, 31)
+        if start > end:
+            raise HTTPException(400, "بداية الفترة بعد نهايتها")
+        opening = db.execute(
+            "SELECT coalesce(sum(l.debit - l.credit),0) AS v FROM journal_line l "
+            "JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "WHERE l.account_code LIKE '121%%' AND e.entry_date < %s", [start]).fetchone()["v"]
+        rows = db.execute(
+            "SELECT e.id, e.entry_date, l.account_code, l.debit, l.credit FROM journal_entry e "
+            "JOIN journal_line l ON l.entry_id=e.id "
+            "WHERE e.status='posted' AND e.entry_date BETWEEN %s AND %s "
+            "  AND e.id IN (SELECT entry_id FROM journal_line WHERE account_code LIKE '121%%') "
+            "ORDER BY e.entry_date, e.id", [start, end]).fetchall()
+        entries: dict = {}
+        for r in rows:
+            e = entries.setdefault(r["id"], {"date": r["entry_date"], "cash_in": 0.0, "cash_out": 0.0,
+                                             "weights": {}})
+            dr, cr = float(r["debit"]), float(r["credit"])
+            if r["account_code"].startswith("121"):
+                e["cash_in"] += dr
+                e["cash_out"] += cr
+            else:
+                b = _bucket(r["account_code"])
+                if b:
+                    e["weights"][b] = e["weights"].get(b, 0.0) + abs(dr - cr)
+        months: dict = {}
+
+        def cell(mkey):
+            return months.setdefault(mkey, {"operating": [0.0, 0.0], "investing": [0.0, 0.0],
+                                            "financing": [0.0, 0.0]})
+
+        for e in entries.values():
+            total_w = sum(e["weights"].values())
+            if total_w <= 0:
+                continue
+            c = cell(e["date"].strftime("%Y-%m"))
+            for b, w in e["weights"].items():
+                share = w / total_w
+                c[b][0] += e["cash_in"] * share
+                c[b][1] += e["cash_out"] * share
+        out, bal = [], float(opening)
+        y, m = start.year, start.month
+        while (y, m) <= (end.year, end.month):
+            mkey = f"{y:04d}-{m:02d}"
+            c = months.get(mkey) or {"operating": [0.0, 0.0], "investing": [0.0, 0.0], "financing": [0.0, 0.0]}
+            op_in, op_out = c["operating"]
+            inv_in, inv_out = c["investing"]
+            fin_in, fin_out = c["financing"]
+            net = (op_in + inv_in + fin_in) - (op_out + inv_out + fin_out)
+            row = {"month": mkey, "opening": bal, "operating_in": op_in, "operating_out": op_out,
+                   "investing_in": inv_in, "investing_out": inv_out, "financing_in": fin_in,
+                   "financing_out": fin_out, "net": net, "closing": bal + net,
+                   "operating_net": op_in - op_out, "investing_net": inv_in - inv_out,
+                   "financing_net": fin_in - fin_out}
+            bal += net
+            out.append(row)
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        totals = {k: sum(r[k] for r in out) for k in
+                  ("operating_in", "operating_out", "investing_in", "investing_out",
+                   "financing_in", "financing_out", "net")}
+        return {"date_from": start, "date_to": end, "opening": float(opening),
+                "closing": bal, "months": out, "totals": totals,
+                "note": "التصنيف تقديري حسب طبيعة الحساب المقابل في كل قيد"}
+
+    # ================= الشيكات =================
+    @app.get("/api/cheques")
+    def cheques(direction: str = "", status: str = "", q: str = "", s=Session):
+        db, user = s
+        rows = db.execute(
+            "SELECT c.*, pt.name AS party_name, p.name AS project_name "
+            "FROM cheque c LEFT JOIN party pt ON pt.id=c.party_id "
+            "LEFT JOIN project p ON p.id=c.project_id "
+            "WHERE (%s::text='' OR c.direction=%s::text) AND (%s::text='' OR c.status=%s::text) "
+            "  AND (%s::text='' OR c.cheque_no ILIKE %s::text OR c.bank_name ILIKE %s::text "
+            "       OR pt.name ILIKE %s::text) "
+            "ORDER BY c.due_date DESC, c.id DESC LIMIT 500",
+            [direction, direction, status, status, q, f"%{q}%", f"%{q}%", f"%{q}%"]).fetchall()
+        sums = db.execute(
+            "SELECT direction, status, count(*) AS n, coalesce(sum(amount),0) AS total "
+            "FROM cheque GROUP BY 1,2").fetchall()
+        summary = {"in_under_collection": 0.0, "in_collected": 0.0, "in_bounced": 0.0,
+                   "out_issued": 0.0, "out_paid": 0.0, "count": 0}
+        for r in sums:
+            key = f"{r['direction']}_{r['status']}"
+            if key in summary:
+                summary[key] = float(r["total"])
+            summary["count"] += r["n"]
+        overdue = db.execute(
+            "SELECT coalesce(sum(amount),0) AS v, count(*) AS n FROM cheque "
+            "WHERE direction='out' AND status='issued' AND due_date < current_date").fetchone()
+        summary["out_overdue"] = float(overdue["v"])
+        summary["out_overdue_count"] = overdue["n"]
+        return {"cheques": rows, "summary": summary,
+                "statuses": CHEQUE_STATUS,
+                "parties": db.execute("SELECT id, name, kind FROM party ORDER BY name").fetchall(),
+                "projects": db.execute("SELECT id, name FROM project ORDER BY name").fetchall()}
+
+    @app.post("/api/cheques", status_code=201)
+    def create_cheque(body: ChequeIn, s=Session):
+        db, user = s
+        allowed = CHEQUE_STATUS[body.direction]
+        status = body.status or ("under_collection" if body.direction == "in" else "issued")
+        if status not in allowed:
+            raise HTTPException(400, "حالة الشيك لا تناسب اتجاهه")
+        if body.due_date < body.issue_date:
+            raise HTTPException(400, "تاريخ الاستحقاق قبل تاريخ الإصدار")
+        row = db.execute(
+            "INSERT INTO cheque(direction, cheque_no, bank_name, party_id, project_id, amount, "
+            "  issue_date, due_date, status, notes, created_by) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            [body.direction, body.cheque_no.strip(), body.bank_name, body.party_id, body.project_id,
+             body.amount, body.issue_date, body.due_date, status, body.notes,
+             db.execute("SELECT username FROM app_user WHERE id=%s", [user["id"]]).fetchone()["username"]
+             ]).fetchone()
+        return {"id": row["id"]}
+
+    @app.put("/api/cheques/{cheque_id}")
+    def update_cheque(cheque_id: int, body: ChequeIn, s=Session):
+        db, user = s
+        cur = db.execute("SELECT direction FROM cheque WHERE id=%s", [cheque_id]).fetchone()
+        if not cur:
+            raise HTTPException(404, "الشيك غير موجود")
+        status = body.status or ("under_collection" if body.direction == "in" else "issued")
+        if status not in CHEQUE_STATUS[body.direction]:
+            raise HTTPException(400, "حالة الشيك لا تناسب اتجاهه")
+        db.execute(
+            "UPDATE cheque SET direction=%s, cheque_no=%s, bank_name=%s, party_id=%s, project_id=%s, "
+            "  amount=%s, issue_date=%s, due_date=%s, status=%s, notes=%s, updated_at=now() WHERE id=%s",
+            [body.direction, body.cheque_no.strip(), body.bank_name, body.party_id, body.project_id,
+             body.amount, body.issue_date, body.due_date, status, body.notes, cheque_id])
+        return {"ok": True}
+
+    @app.delete("/api/cheques/{cheque_id}")
+    def delete_cheque(cheque_id: int, s=Session):
+        db, user = s
+        if user["role"] != "admin":
+            raise HTTPException(403, "حذف الشيك لمدير النظام فقط")
+        db.execute("DELETE FROM cheque WHERE id=%s", [cheque_id])
+        return {"ok": True}
+
+    # ================= الموازنة الشهرية =================
+    @app.get("/api/budget")
+    def budget(project_id: int, year: int | None = None, s=Session):
+        db, user = s
+        require_finance(user)
+        year = year or date.today().year
+        start, end = date(year, 1, 1), date(year, 12, 31)
+        proj = db.execute("SELECT id, name, contract_value FROM project WHERE id=%s", [project_id]).fetchone()
+        if not proj:
+            raise HTTPException(404, "المشروع غير موجود")
+        est = db.execute(
+            "SELECT b.account_code, to_char(b.period_month,'YYYY-MM') AS m, b.amount "
+            "FROM budget_line b WHERE b.project_id=%s AND b.period_month BETWEEN %s AND %s",
+            [project_id, start, end]).fetchall()
+        act = db.execute(
+            "SELECT l.account_code, to_char(e.entry_date,'YYYY-MM') AS m, "
+            "  sum(l.debit - l.credit) AS v FROM journal_line l "
+            "JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "WHERE l.project_id=%s AND e.entry_date BETWEEN %s AND %s "
+            "  AND (l.account_code LIKE '4%%' OR l.account_code LIKE '5%%' OR l.account_code LIKE '6%%') "
+            "GROUP BY 1,2", [project_id, start, end]).fetchall()
+        names = {r["code"]: r["name"] for r in
+                 db.execute("SELECT code, name FROM account WHERE is_postable").fetchall()}
+        cells: dict = {}
+
+        def cell(code, m):
+            return cells.setdefault((code, m), {"estimated": 0.0, "actual": 0.0})
+
+        for r in est:
+            cell(r["account_code"], r["m"])["estimated"] += float(r["amount"])
+        for r in act:
+            v = float(r["v"])
+            # حسابات الإيراد (4) طبيعتها دائنة: الفعلي = دائن - مدين
+            cell(r["account_code"], r["m"])["actual"] += -v if r["account_code"].startswith("4") else v
+        rows = []
+        for (code, m), v in sorted(cells.items()):
+            if abs(v["estimated"]) < 0.005 and abs(v["actual"]) < 0.005:
+                continue
+            rows.append({"account_code": code, "account_name": names.get(code, code), "month": m,
+                         "estimated": v["estimated"], "actual": v["actual"],
+                         "variance": v["actual"] - v["estimated"],
+                         "pct": (v["actual"] / v["estimated"] * 100) if v["estimated"] else None})
+        months = {}
+        for r in rows:
+            mm = months.setdefault(r["month"], {"month": r["month"], "estimated": 0.0, "actual": 0.0})
+            mm["estimated"] += r["estimated"]
+            mm["actual"] += r["actual"]
+        month_rows = []
+        for m in range(1, 13):
+            key = f"{year:04d}-{m:02d}"
+            v = months.get(key) or {"estimated": 0.0, "actual": 0.0}
+            month_rows.append({"month": key, "estimated": v["estimated"], "actual": v["actual"],
+                               "variance": v["actual"] - v["estimated"]})
+        tot_est = sum(r["estimated"] for r in rows)
+        tot_act = sum(r["actual"] for r in rows)
+        return {"project": proj, "year": year, "rows": rows, "months": month_rows,
+                "totals": {"estimated": tot_est, "actual": tot_act, "variance": tot_act - tot_est,
+                           "pct": (tot_act / tot_est * 100) if tot_est else None},
+                "accounts": [{"code": c, "name": n} for c, n in sorted(names.items())
+                             if c[0] in "456"]}
+
+    @app.post("/api/budget")
+    def save_budget(body: BudgetIn, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr", "accountant"):
+            raise HTTPException(403, "الموازنة للمحاسب والمدير المالي")
+        acc = db.execute("SELECT 1 FROM account WHERE code=%s AND is_postable", [body.account_code]).fetchone()
+        if not acc:
+            raise HTTPException(400, "حساب غير موجود أو غير قابل للقيود")
+        month = body.period_month.replace(day=1)
+        if float(body.amount) == 0:
+            db.execute("DELETE FROM budget_line WHERE project_id=%s AND account_code=%s "
+                       "AND period_month=%s", [body.project_id, body.account_code, month])
+            return {"ok": True, "deleted": True}
+        db.execute(
+            "INSERT INTO budget_line(project_id, account_code, period_month, amount) "
+            "VALUES (%s,%s,%s,%s) ON CONFLICT (project_id, account_code, period_month) "
+            "DO UPDATE SET amount=excluded.amount",
+            [body.project_id, body.account_code, month, body.amount])
+        return {"ok": True}
+
+    # ================= دفتر اليومية والإقفال =================
+    @app.get("/api/journal")
+    def journal(date_from: date | None = None, date_to: date | None = None, q: str = "",
+                status: str = "", limit: int = 200, s=Session):
+        db, user = s
+        require_finance(user)
+        year = date.today().year
+        start = date_from or date(year, 1, 1)
+        end = date_to or date(year, 12, 31)
+        rows = db.execute(
+            "SELECT e.id, e.entry_date, e.status, e.posted_at, d.id AS document_id, d.doc_no, "
+            "  d.doc_type, d.notes AS doc_notes, p.name AS project_name, "
+            "  (SELECT coalesce(sum(debit),0) FROM journal_line WHERE entry_id=e.id) AS total "
+            "FROM journal_entry e JOIN document d ON d.id=e.document_id "
+            "LEFT JOIN project p ON p.id=d.project_id "
+            "WHERE e.entry_date BETWEEN %s AND %s AND (%s::text='' OR e.status=%s::text) "
+            "  AND (%s::text='' OR d.doc_no ILIKE %s::text OR d.notes ILIKE %s::text) "
+            "ORDER BY e.entry_date DESC, e.id DESC LIMIT %s",
+            [start, end, status, status, q, f"%{q}%", f"%{q}%", limit]).fetchall()
+        totals = db.execute(
+            "SELECT coalesce(sum(l.debit),0) AS dr, coalesce(sum(l.credit),0) AS cr "
+            "FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id "
+            "WHERE e.entry_date BETWEEN %s AND %s", [start, end]).fetchone()
+        return {"entries": rows, "date_from": start, "date_to": end,
+                "totals": {"debit": float(totals["dr"]), "credit": float(totals["cr"])}}
+
+    @app.get("/api/journal/{entry_id}")
+    def journal_entry(entry_id: int, s=Session):
+        db, user = s
+        require_finance(user)
+        head = db.execute(
+            "SELECT e.id, e.entry_date, e.status, e.posted_at, d.doc_no, d.doc_type, d.id AS document_id, "
+            "  d.notes, p.name AS project_name FROM journal_entry e "
+            "JOIN document d ON d.id=e.document_id LEFT JOIN project p ON p.id=d.project_id "
+            "WHERE e.id=%s", [entry_id]).fetchone()
+        if not head:
+            raise HTTPException(404, "القيد غير موجود")
+        lines = db.execute(
+            "SELECT l.id, l.account_code, a.name AS account_name, l.debit, l.credit, "
+            "  pt.name AS party_name, pj.name AS project_name, l.cost_code "
+            "FROM journal_line l JOIN account a ON a.code=l.account_code "
+            "LEFT JOIN party pt ON pt.id=l.party_id LEFT JOIN project pj ON pj.id=l.project_id "
+            "WHERE l.entry_id=%s ORDER BY l.id", [entry_id]).fetchall()
+        return {"entry": head, "lines": lines,
+                "totals": {"debit": sum(float(l["debit"]) for l in lines),
+                           "credit": sum(float(l["credit"]) for l in lines)}}
+
+    @app.get("/api/periods")
+    def periods(s=Session):
+        db, user = s
+        require_finance(user)
+        rows = db.execute(
+            "SELECT fp.id, fp.start_date, fp.end_date, fp.is_open, "
+            "  (SELECT count(*) FROM journal_entry e WHERE e.entry_date BETWEEN fp.start_date AND fp.end_date "
+            "     AND e.status <> 'posted') AS unposted, "
+            "  (SELECT count(*) FROM journal_entry e WHERE e.entry_date BETWEEN fp.start_date AND fp.end_date) AS entries "
+            "FROM fiscal_period fp ORDER BY fp.start_date DESC").fetchall()
+        return {"periods": rows, "today": date.today()}
+
+    @app.post("/api/periods/{period_id}/close")
+    def close_period(period_id: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "إقفال الفترة للمدير المالي أو مدير النظام")
+        per = db.execute("SELECT * FROM fiscal_period WHERE id=%s", [period_id]).fetchone()
+        if not per:
+            raise HTTPException(404, "الفترة غير موجودة")
+        if not per["is_open"]:
+            return {"ok": True, "already_closed": True}
+        pending = db.execute(
+            "SELECT count(*) AS n FROM journal_entry WHERE entry_date BETWEEN %s AND %s "
+            "AND status <> 'posted'", [per["start_date"], per["end_date"]]).fetchone()["n"]
+        if pending:
+            raise HTTPException(400, f"لا يمكن الإقفال: {pending} قيد غير مرحّل في الفترة — رحّل القيود أولاً")
+        db.execute("UPDATE fiscal_period SET is_open=false WHERE id=%s", [period_id])
+        return {"ok": True, "closed": True}
+
+    @app.post("/api/periods/{period_id}/open")
+    def open_period(period_id: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "فتح الفترة للمدير المالي أو مدير النظام")
+        db.execute("UPDATE fiscal_period SET is_open=true WHERE id=%s", [period_id])
+        return {"ok": True, "open": True}

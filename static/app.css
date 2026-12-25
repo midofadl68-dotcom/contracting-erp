@@ -180,3 +180,8 @@ table.data td.num{font-variant-numeric:tabular-nums}
   .print-sheet .ps-actions{display:none}
   @page{size:A4 landscape;margin:10mm}
 }
+
+/* ألوان مؤشرات الحالة */
+.card.kpi.ok{border-color:var(--ok)}
+.card.kpi.bad{border-color:var(--danger)}
+.card.kpi.warn{border-color:var(--warn)}

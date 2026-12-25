@@ -328,4 +328,75 @@ BEGIN
     EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE boq_line_id_seq TO erp_api';
   END IF;
 END $$;
+
+-- ============================================================
+-- الضرائب والخزينة والموازنة (2026-12-25)
+-- ============================================================
+
+-- قواعد استحقاق الإقرارات الضريبية (قابلة للتعديل من الشاشة)
+CREATE TABLE IF NOT EXISTS tax_due_rule (
+  tax_key      text PRIMARY KEY,
+  name         text NOT NULL,
+  period_type  text NOT NULL DEFAULT 'monthly' CHECK (period_type IN ('monthly','quarterly','annual')),
+  due_day      int  NOT NULL DEFAULT 15 CHECK (due_day BETWEEN 0 AND 31),  -- 0 = آخر يوم في الشهر
+  month_offset int  NOT NULL DEFAULT 1 CHECK (month_offset BETWEEN 0 AND 12),
+  notes        text
+);
+INSERT INTO tax_due_rule(tax_key,name,period_type,due_day,month_offset,notes) VALUES
+  ('VAT','ضريبة القيمة المضافة — نموذج 10','monthly',0,1,
+   'تُقدَّم خلال الشهر التالي لانتهاء الفترة الضريبية ومقرونة بالسداد'),
+  ('WITHHOLD','الخصم والتحصيل تحت حساب الضريبة — نموذج 41','quarterly',0,1,
+   'آخر أبريل ويوليو وأكتوبر ويناير عن الربع السابق'),
+  ('PAYROLL','توريد ضريبة المرتبات','monthly',15,1,
+   'خلال أول 15 يوماً من الشهر التالي'),
+  ('SOCIAL','التأمينات الاجتماعية','monthly',15,1,
+   'أول الشهر التالي، وبلا مبلغ إضافي خلال 15 يوماً'),
+  ('STAMP','ضريبة الدمغة','monthly',15,1,
+   'قاعدة افتراضية — عدّلها من الشاشة لو مختلفة عندكم'),
+  ('INCOME','ضريبة الدخل — الإقرار السنوي','annual',30,4,
+   '30 أبريل، أو خلال 4 أشهر من نهاية السنة المالية')
+ON CONFLICT (tax_key) DO NOTHING;
+
+-- سجل الشيكات (واردة وصادرة)
+CREATE TABLE IF NOT EXISTS cheque (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  direction   text NOT NULL CHECK (direction IN ('in','out')),
+  cheque_no   text NOT NULL,
+  bank_name   text,
+  party_id    int REFERENCES party,
+  project_id  int REFERENCES project,
+  amount      numeric(18,2) NOT NULL CHECK (amount > 0),
+  issue_date  date NOT NULL,
+  due_date    date NOT NULL,
+  status      text NOT NULL DEFAULT 'under_collection',
+  notes       text,
+  created_by  text,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz,
+  CHECK ((direction = 'in'  AND status IN ('under_collection','collected','bounced','cancelled'))
+      OR (direction = 'out' AND status IN ('issued','paid','cancelled')))
+);
+CREATE INDEX IF NOT EXISTS cheque_status_idx ON cheque(direction, status, due_date);
+CREATE INDEX IF NOT EXISTS cheque_party_idx ON cheque(party_id);
+
+-- الموازنة الشهرية التقديرية (لكل مشروع وحساب وشهر)
+CREATE TABLE IF NOT EXISTS budget_line (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  project_id   int  NOT NULL REFERENCES project,
+  account_code text NOT NULL REFERENCES account,
+  period_month date NOT NULL,
+  amount       numeric(18,2) NOT NULL DEFAULT 0,
+  UNIQUE (project_id, account_code, period_month)
+);
+CREATE INDEX IF NOT EXISTS budget_line_project_idx ON budget_line(project_id, period_month);
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON cheque, budget_line, tax_due_rule TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE cheque_id_seq, budget_line_id_seq TO erp_api';
+    EXECUTE 'GRANT UPDATE ON fiscal_period TO erp_api';
+  END IF;
+END $$;
+
 COMMIT;
