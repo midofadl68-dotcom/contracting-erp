@@ -1062,6 +1062,16 @@ def install(app):
         db.execute("DELETE FROM import_shipment WHERE id=%s", [sid])
         return {"ok": True}
 
+    @app.delete("/api/admin/stock/zero-rows")
+    def delete_zero_stock_rows(s=Session):
+        """حذف سطور أرصدة المخزون الصفرية (بقايا اختبارات) — للمدير فقط."""
+        db, user = s
+        if user["role"] != "admin":
+            raise HTTPException(403, "لمدير النظام فقط")
+        rows = db.execute("DELETE FROM stock_balance WHERE qty = 0 AND value = 0 RETURNING item_code, "
+                          "warehouse_id").fetchall()
+        return {"deleted": len(rows), "rows": rows}
+
     @app.post("/api/import-cost-types", status_code=201)
     def create_cost_type(body: CostTypeIn, s=Session):
         db, user = s
