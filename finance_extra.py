@@ -858,3 +858,218 @@ def install(app):
         return {"invoices": rows, "date_from": start, "date_to": end,
                 "totals": {"gross": sum(float(r["gross"]) for r in rows),
                            "deductions": sum(float(r["deductions"]) for r in rows)}}
+
+    # ================= حسابات الاستيراد (Landed cost) =================
+    IMPORT_ROLES = ("admin", "finance_mgr", "accountant", "procurement")
+
+    class ImportLineIn(BaseModel):
+        item_code: str | None = None
+        description: str = Field(min_length=2, max_length=300)
+        uom: str | None = Field(default=None, max_length=20)
+        qty: Decimal = Field(gt=0)
+        unit_price_fx: Decimal = Field(default=Decimal(0), ge=0)
+        weight: Decimal = Field(default=Decimal(0), ge=0)
+        sell_price: Decimal | None = None
+
+    class ImportCostIn(BaseModel):
+        cost_type: str = Field(min_length=2, max_length=40)
+        description: str | None = Field(default=None, max_length=200)
+        amount: Decimal = Field(gt=0)
+        currency: str = Field(default="EGP", min_length=3, max_length=3)
+        fx_rate: Decimal = Field(default=Decimal(1), gt=0)
+        alloc_basis: Literal["value", "qty", "weight"] | None = None
+        is_ours: bool | None = None
+
+    class ImportShipmentIn(BaseModel):
+        shipment_no: str = Field(min_length=1, max_length=40)
+        supplier_id: int
+        currency: str = Field(default="USD", min_length=3, max_length=3)
+        fx_rate: Decimal = Field(default=Decimal(1), gt=0)
+        ship_date: date | None = None
+        arrival_date: date | None = None
+        warehouse_id: int | None = None
+        alloc_basis: Literal["value", "qty", "weight"] = "value"
+        incoterm: str = Field(default="CIF", min_length=3, max_length=3)
+        forwarder_ref: str | None = Field(default=None, max_length=120)
+        notes: str | None = Field(default=None, max_length=500)
+        lines: list[ImportLineIn] = Field(default_factory=list)
+        costs: list[ImportCostIn] = Field(default_factory=list)
+
+    class CostTypeIn(BaseModel):
+        code: str = Field(min_length=2, max_length=40)
+        name: str = Field(min_length=2, max_length=80)
+        alloc_basis: Literal["value", "qty", "weight"] = "value"
+
+    def _import_rows(db, shipment_id):
+        return db.execute(
+            "SELECT a.*, l.item_code, i.name AS item_name, "
+            "  l.unit_price_fx, l.weight, l.sell_price "
+            "FROM fn_import_alloc(%s) a "
+            "JOIN import_shipment_line l ON l.id=a.line_id "
+            "LEFT JOIN item i ON i.code=l.item_code "
+            "ORDER BY l.sort_order, l.id", [shipment_id]).fetchall()
+
+    @app.get("/api/import-shipments")
+    def import_shipments(s=Session):
+        db, user = s
+        if user["role"] not in IMPORT_ROLES:
+            raise HTTPException(403, "شاشة الاستيراد للمشتريات والحسابات")
+        rows = db.execute(
+            "SELECT s.*, pt.name AS supplier_name, w.name AS warehouse_name, "
+            "  (SELECT coalesce(sum(qty*unit_price_fx),0) FROM import_shipment_line WHERE shipment_id=s.id) AS goods_fx, "
+            "  (SELECT coalesce(sum(amount_egp),0) FROM import_cost WHERE shipment_id=s.id) AS costs_egp, "
+            "  (SELECT count(*) FROM import_shipment_line WHERE shipment_id=s.id) AS line_count "
+            "FROM import_shipment s LEFT JOIN party pt ON pt.id=s.supplier_id "
+            "LEFT JOIN warehouse w ON w.id=s.warehouse_id "
+            "ORDER BY coalesce(s.arrival_date, s.ship_date) DESC NULLS LAST, s.id DESC LIMIT 200",
+            ).fetchall()
+        out = []
+        for r in rows:
+            goods_egp = float(r["goods_fx"]) * float(r["fx_rate"])
+            costs = float(r["costs_egp"])
+            out.append({**r, "goods_egp": round(goods_egp, 2),
+                        "landed_egp": round(goods_egp + costs, 2),
+                        "cost_ratio": (costs / goods_egp * 100) if goods_egp else None})
+        totals = {"count": len(out),
+                  "goods": sum(x["goods_egp"] for x in out if x["status"] != "void"),
+                  "costs": sum(float(x["costs_egp"]) for x in out if x["status"] != "void"),
+                  "landed": sum(x["landed_egp"] for x in out if x["status"] != "void")}
+        return {"shipments": out, "totals": totals,
+                "cost_types": db.execute("SELECT code, name, alloc_basis FROM import_cost_type "
+                                         "WHERE is_active ORDER BY sort_order, name").fetchall(),
+                "incoterms": db.execute("SELECT term, name_ar, included_types FROM incoterm_rule "
+                                        "ORDER BY term").fetchall(),
+                "suppliers": db.execute("SELECT id, name FROM party WHERE kind IN ('supplier') "
+                                        "ORDER BY name").fetchall(),
+                "warehouses": db.execute("SELECT id, name FROM warehouse ORDER BY name").fetchall()}
+
+    @app.get("/api/import-shipments/{sid}")
+    def import_shipment_detail(sid: int, s=Session):
+        db, user = s
+        if user["role"] not in IMPORT_ROLES:
+            raise HTTPException(403, "شاشة الاستيراد للمشتريات والحسابات")
+        head = db.execute(
+            "SELECT s.*, pt.name AS supplier_name, w.name AS warehouse_name FROM import_shipment s "
+            "LEFT JOIN party pt ON pt.id=s.supplier_id LEFT JOIN warehouse w ON w.id=s.warehouse_id "
+            "WHERE s.id=%s", [sid]).fetchone()
+        if not head:
+            raise HTTPException(404, "الشحنة غير موجودة")
+        lines = db.execute("SELECT * FROM import_shipment_line WHERE shipment_id=%s "
+                           "ORDER BY sort_order, id", [sid]).fetchall()
+        costs = db.execute(
+            "SELECT c.*, t.name AS type_name FROM import_cost c "
+            "LEFT JOIN import_cost_type t ON t.code=c.cost_type "
+            "WHERE c.shipment_id=%s ORDER BY c.sort_order, c.id", [sid]).fetchall()
+        alloc = _import_rows(db, sid)
+        goods = sum(float(r["goods_egp"]) for r in alloc)
+        costs_total = sum(float(r["cost_egp"]) for r in alloc)
+        top = max(alloc, key=lambda r: float(r["cost_egp"]), default=None)
+        rule = db.execute("SELECT term, name_ar, included_types FROM incoterm_rule WHERE term=%s",
+                          [head["incoterm"]]).fetchone() or {"term": head["incoterm"], "name_ar": head["incoterm"],
+                                                             "included_types": []}
+        included = set(rule["included_types"] or [])
+        inside, ours = [], []
+        for c in costs:
+            flag = c["is_ours"] if c["is_ours"] is not None else (c["cost_type"] not in included)
+            (ours if flag else inside).append({**c, "ours": flag})
+        return {"shipment": head, "incoterm": rule, "costs_included": inside, "costs_ours": ours,
+                "lines": lines, "costs": costs, "alloc": alloc,
+                "totals": {"goods": round(goods, 2), "costs": round(costs_total, 2),
+                           "landed": round(goods + costs_total, 2),
+                           "ratio": (costs_total / goods * 100) if goods else None,
+                           "top_item": (top["description"] if top else None),
+                           "top_cost": (float(top["cost_egp"]) if top else 0)}}
+
+    @app.post("/api/import-shipments", status_code=201)
+    def create_import_shipment(body: ImportShipmentIn, s=Session):
+        db, user = s
+        if user["role"] not in IMPORT_ROLES:
+            raise HTTPException(403, "إنشاء شحنة استيراد للمشتريات والحسابات")
+        who = db.execute("SELECT username FROM app_user WHERE id=%s", [user["id"]]).fetchone()
+        sid = db.execute(
+            "INSERT INTO import_shipment(shipment_no, supplier_id, currency, fx_rate, ship_date, "
+            "  arrival_date, warehouse_id, alloc_basis, incoterm, forwarder_ref, notes, created_by) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            [body.shipment_no.strip(), body.supplier_id, body.currency.upper(), body.fx_rate,
+             body.ship_date, body.arrival_date, body.warehouse_id, body.alloc_basis,
+             body.incoterm.upper(), clean_text(body.forwarder_ref),
+             clean_text(body.notes), who["username"] if who else None]).fetchone()["id"]
+        order = 0
+        for line in body.lines:
+            order += 10
+            db.execute(
+                "INSERT INTO import_shipment_line(shipment_id, item_code, description, uom, qty, "
+                "  unit_price_fx, weight, sell_price, sort_order) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                [sid, line.item_code or None, line.description.strip(), clean_text(line.uom),
+                 line.qty, line.unit_price_fx, line.weight, line.sell_price, order])
+        order = 0
+        for cost in body.costs:
+            order += 10
+            amount_egp = round(float(cost.amount) * float(cost.fx_rate), 2)
+            db.execute(
+                "INSERT INTO import_cost(shipment_id, cost_type, description, amount, currency, "
+                "  fx_rate, amount_egp, alloc_basis, is_ours, sort_order) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                [sid, cost.cost_type, clean_text(cost.description), cost.amount,
+                 cost.currency.upper(), cost.fx_rate, amount_egp, cost.alloc_basis,
+                 cost.is_ours, order])
+        return {"id": sid}
+
+    @app.post("/api/import-shipments/{sid}/approve")
+    def approve_import_shipment(sid: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "اعتماد الشحنة للمدير المالي أو مدير النظام")
+        st = db.execute("SELECT status FROM import_shipment WHERE id=%s", [sid]).fetchone()
+        if not st:
+            raise HTTPException(404, "الشحنة غير موجودة")
+        if st["status"] != "draft":
+            raise HTTPException(400, "الشحنة ليست مسودة")
+        db.execute("UPDATE import_shipment SET status='approved' WHERE id=%s", [sid])
+        return {"status": "approved"}
+
+    @app.post("/api/import-shipments/{sid}/post")
+    def post_import_shipment_api(sid: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "ترحيل الشحنة للمدير المالي أو مدير النظام")
+        st = db.execute("SELECT status FROM import_shipment WHERE id=%s", [sid]).fetchone()
+        if not st:
+            raise HTTPException(404, "الشحنة غير موجودة")
+        if st["status"] != "approved":
+            raise HTTPException(400, "اعتمد الشحنة أولاً")
+        entry = db.execute("SELECT post_import_shipment(%s) AS e", [sid]).fetchone()["e"]
+        return {"status": "posted", "entry_id": entry}
+
+    @app.post("/api/import-shipments/{sid}/void")
+    def void_import_shipment_api(sid: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "إلغاء الشحنة للمدير المالي أو مدير النظام")
+        entry = db.execute("SELECT void_import_shipment(%s) AS e", [sid]).fetchone()["e"]
+        return {"status": "void", "entry_id": entry}
+
+    @app.delete("/api/import-shipments/{sid}")
+    def delete_import_shipment(sid: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "حذف الشحنة للمدير فقط")
+        st = db.execute("SELECT status FROM import_shipment WHERE id=%s", [sid]).fetchone()
+        if not st:
+            raise HTTPException(404, "الشحنة غير موجودة")
+        if st["status"] == "posted":
+            raise HTTPException(400, "الشحنة مرحّلة — استخدم الإلغاء لعكسها")
+        db.execute("DELETE FROM import_shipment WHERE id=%s", [sid])
+        return {"ok": True}
+
+    @app.post("/api/import-cost-types", status_code=201)
+    def create_cost_type(body: CostTypeIn, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr", "accountant", "procurement"):
+            raise HTTPException(403, "غير مصرح")
+        db.execute(
+            "INSERT INTO import_cost_type(code, name, alloc_basis, sort_order) "
+            "VALUES (%s,%s,%s, (SELECT coalesce(max(sort_order),0)+1 FROM import_cost_type)) "
+            "ON CONFLICT (code) DO UPDATE SET name=excluded.name, alloc_basis=excluded.alloc_basis",
+            [body.code.strip().lower().replace(" ", "_"), body.name.strip(), body.alloc_basis])
+        return {"ok": True}

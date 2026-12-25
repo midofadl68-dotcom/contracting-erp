@@ -1251,14 +1251,15 @@ window.addEventListener('DOMContentLoaded', boot);
 /* ============================================================
    المشتريات — من طلب الشراء حتى فاتورة المورد
    ============================================================ */
-const PURCH_TABS = [['PR', 'طلبات شراء'], ['PO', 'أوامر شراء'], ['GRN', 'استلامات'], ['SUP_INV', 'فواتير موردين']];
+const PURCH_TABS = [['PR', 'طلبات شراء'], ['PO', 'أوامر شراء'], ['GRN', 'استلامات'], ['SUP_INV', 'فواتير موردين'], ['IMPORT', 'الاستيراد والتكلفة']];
 const purState = {q: ''};
 
 async function screenPurchasing(kind) {
   const tab = PURCH_TABS.some(t => t[0] === kind) ? kind : 'PR';
+  if (tab === 'IMPORT') return screenImport();
   shell('purchasing', `
     <div class="title">المشتريات <small>من الطلب حتى فاتورة المورد</small></div>
-    <div class="btn-row"><a class="btn" href="#/new/${tab}">${ico.plus} ${esc(DOC_LABEL[tab])}</a></div>`,
+    <div class="btn-row">${tab === 'IMPORT' ? '' : `<a class="btn" href="#/new/${tab}">${ico.plus} ${esc(DOC_LABEL[tab])}</a>`}</div>`,
     `<div class="card pad" style="margin-bottom:10px">
       <div class="btn-row">
         ${PURCH_TABS.map(t => `<a class="btn sm ${t[0] === tab ? '' : 'soft'}" href="#/purchasing/${t[0]}">${esc(t[1])}</a>`).join('')}
@@ -2478,4 +2479,278 @@ async function contractsDocs(tab) {
         <td class="num">${bdi(fmt(x.gross))}</td>
         <td>${chip(x.status)}</td></tr>`).join('')}</tbody></table></div>`
       : emptyState('لا توجد ' + label + ' هذا العام', 'أنشئ واحدة من الزر أعلاه — تُضاف على إيراد العميل عند الترحيل')}`;
+}
+
+/* ============================================================
+   الاستيراد وتكلفة الوصول (Landed cost)
+   ============================================================ */
+const impState = {open: null, form: false};
+
+async function screenImport() {
+  const d = await api('/api/import-shipments');
+  const t = d.totals || {};
+  const rows = d.shipments || [];
+  shell('purchasing', `<div class="title">الاستيراد والتكلفة <small>تكلفة الوصول لكل شحنة</small></div>
+    <div class="btn-row">
+      ${PURCH_TABS.map(x => `<a class="btn sm ${x[0] === 'IMPORT' ? '' : 'soft'}" href="#/purchasing/${x[0]}">${esc(x[1])}</a>`).join('')}
+    </div>`,
+    `<div class="kpis">
+      ${kpi('قيمة الشحنات', bdi(fmt(t.goods)), 'بضاعة بسعر الشراء', ico.box)}
+      ${kpi('تكاليف الاستيراد', bdi(fmt(t.costs)), 'شحن/جمارك/تخليص/نقل', ico.trend)}
+      ${kpi('التكلفة النهائية', bdi(fmt(t.landed)), (t.goods ? 'نسبة التكاليف ' + fmt(t.costs / t.goods * 100, 1) + '%' : '—'), ico.cash)}
+    </div>
+    <div class="btn-row" style="margin-bottom:10px">
+      <button class="btn sm ghost" id="imp-new">${ico.plus} شحنة استيراد</button>
+    </div>
+    <div id="imp-form"></div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>الشحنة</th><th>المورد</th><th class="hide-sm">الوصول</th><th class="hide-sm">العملة</th>
+        <th>قيمة البضاعة</th><th class="hide-sm">التكاليف</th><th>التكلفة النهائية</th><th class="hide-sm">%</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>${rows.map(x => `<tr>
+        <td>${bdi(x.shipment_no)}</td>
+        <td>${esc(x.supplier_name || '—')}</td>
+        <td class="hide-sm">${bdi(fmtDate(x.arrival_date || x.ship_date))}</td>
+        <td class="hide-sm">${esc(x.currency)} @ ${bdi(fmt(x.fx_rate, 4))}</td>
+        <td class="num">${bdi(fmt(x.goods_egp))}</td>
+        <td class="num hide-sm">${bdi(fmt(x.costs_egp))}</td>
+        <td class="num"><b>${bdi(fmt(x.landed_egp))}</b></td>
+        <td class="num hide-sm">${x.cost_ratio == null ? '—' : bdi(fmt(x.cost_ratio, 1))}</td>
+        <td><span class="chip ${x.status === 'posted' ? 'posted' : x.status === 'approved' ? 'approved' : x.status === 'void' ? 'muted' : 'draft'}">${esc(IMP_STATUS[x.status] || x.status)}</span></td>
+        <td><button class="btn sm soft" data-open="${x.id}">فتح</button></td>
+      </tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد شحنات استيراد', 'أضف شحنة وبنود تكلفتها لحساب تكلفة الوصول')}
+    <div id="imp-detail" style="margin-top:12px"></div>`);
+  $('#imp-new').onclick = () => importForm(d);
+  $$('[data-open]').forEach(b => b.onclick = () => importDetail(+b.dataset.open));
+}
+
+const IMP_STATUS = {draft: 'مسودة', approved: 'معتمدة', posted: 'مرحّلة', void: 'ملغاة'};
+const BASIS_LABEL = {value: 'بالقيمة', qty: 'بالكمية', weight: 'بالوزن'};
+
+function importForm(d) {
+  const host = $('#imp-form');
+  const lineRow = () => `<tr>
+    <td><input class="il-desc" placeholder="بيان الصنف" style="min-width:170px"></td>
+    <td><input class="il-uom" placeholder="متر" style="width:70px"></td>
+    <td><input class="il-qty" type="number" step="0.001" min="0" inputmode="decimal" style="width:90px"></td>
+    <td><input class="il-price" type="number" step="0.0001" min="0" inputmode="decimal" style="width:95px"></td>
+    <td><input class="il-weight" type="number" step="0.001" min="0" inputmode="decimal" style="width:90px" placeholder="0"></td>
+    <td><input class="il-sell" type="number" step="0.01" min="0" inputmode="decimal" style="width:95px" placeholder="اختياري"></td>
+    <td><button type="button" class="btn sm ghost il-del">حذف</button></td></tr>`;
+  const costRow = (ct) => `<tr>
+    <td><select class="ic-type">${ct.map(x => `<option value="${x.code}" data-basis="${x.alloc_basis}">${esc(x.name)}</option>`).join('')}</select></td>
+    <td><input class="ic-desc" placeholder="وصف (اختياري)" style="min-width:120px"></td>
+    <td><input class="ic-amt" type="number" step="0.01" min="0" inputmode="decimal" style="width:100px"></td>
+    <td><select class="ic-cur"><option>EGP</option><option>USD</option><option>EUR</option></select></td>
+    <td><input class="ic-fx" type="number" step="0.0001" min="0" inputmode="decimal" style="width:80px" value="1"></td>
+    <td><select class="ic-basis"><option value="">حسب الشحنة</option><option value="value">بالقيمة</option><option value="qty">بالكمية</option><option value="weight">بالوزن</option></select></td>
+    <td><button type="button" class="btn sm ghost ic-del">حذف</button></td></tr>`;
+  host.innerHTML = `<div class="card pad" style="margin-bottom:10px">
+    <div class="section-title" style="margin-top:0">شحنة استيراد جديدة</div>
+    <div class="field-row">
+      <label class="field"><span>رقم الشحنة</span><input id="im-no" placeholder="IMP-2026-01"></label>
+      <label class="field"><span>المورد الأجنبي</span><select id="im-sup">${(d.suppliers || []).map(x =>
+        `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>العملة</span><select id="im-cur"><option>USD</option><option>EUR</option><option>EGP</option></select></label>
+      <label class="field"><span>سعر الصرف</span><input id="im-fx" type="number" step="0.0001" min="0" inputmode="decimal" value="1"></label>
+      <label class="field"><span>المخزن</span><select id="im-wh">${(d.warehouses || []).map(w =>
+        `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>أساس التعاقد (Incoterm)</span><select id="im-term">${(d.incoterms || []).map(x =>
+        `<option value="${x.term}" ${x.term === 'CIF' ? 'selected' : ''}>${esc(x.name_ar)}</option>`).join('')}</select></label>
+      <label class="field"><span>مرجع عقد الشحن / الوكيل</span><input id="im-fwd" placeholder="رقم عقد الشحن أو الوكيل"></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>تاريخ الشحن</span><input id="im-ship" type="date" value="${today()}"></label>
+      <label class="field"><span>تاريخ الوصول</span><input id="im-arr" type="date"></label>
+      <label class="field"><span>أساس التوزيع</span><select id="im-basis">
+        <option value="value">بالقيمة (افتراضي)</option><option value="qty">بالكمية</option><option value="weight">بالوزن</option></select></label>
+    </div>
+    <div class="section-title">الأصناف</div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>البيان</th><th>الوحدة</th><th>الكمية</th>
+      <th>سعر الوحدة بالعملة</th><th>الوزن</th><th>سعر البيع</th><th></th></tr></thead>
+      <tbody id="im-lines">${lineRow()}</tbody></table></div>
+    <button class="btn sm soft" id="im-addline" style="margin-top:6px">${ico.plus} صنف</button>
+    <div class="section-title">بنود التكلفة</div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>البند</th><th>الوصف</th><th>المبلغ</th>
+      <th>العملة</th><th>سعر الصرف</th><th>التوزيع</th><th></th></tr></thead>
+      <tbody id="im-costs">${costRow(d.cost_types || [])}</tbody></table></div>
+    <div class="btn-row" style="margin-top:6px">
+      <button class="btn sm soft" id="im-addcost">${ico.plus} بند تكلفة</button>
+      <button class="btn sm ghost" id="im-newtype">+ نوع بند جديد</button>
+    </div>
+    <div class="btn-row" style="margin-top:10px">
+      <button class="btn" id="im-save">حفظ الشحنة</button>
+      <button class="btn ghost" id="im-cancel">إلغاء</button>
+    </div>
+  </div>`;
+  const bind = () => {
+    $$('#im-lines .il-del').forEach(b => b.onclick = () => b.closest('tr').remove());
+    $$('#im-costs .ic-del').forEach(b => b.onclick = () => b.closest('tr').remove());
+  };
+  bind();
+  $('#im-addline').onclick = () => { $('#im-lines').insertAdjacentHTML('beforeend', lineRow()); bind(); };
+  $('#im-addcost').onclick = () => { $('#im-costs').insertAdjacentHTML('beforeend', costRow(d.cost_types || [])); bind(); };
+  $('#im-cancel').onclick = () => { host.innerHTML = ''; };
+  $('#im-newtype').onclick = async () => {
+    const name = prompt('اسم بند التكلفة الجديد (مثال: أرضيات وتخزين)');
+    if (!name) return;
+    try {
+      await api('/api/import-cost-types', {method: 'POST', body: {
+        code: name.trim(), name: name.trim(), alloc_basis: 'value'}});
+      toast('تمت إضافة النوع'); screenImport();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#im-save').onclick = async () => {
+    const lines = $$('#im-lines tr').map(tr => ({
+      description: tr.querySelector('.il-desc').value.trim(),
+      uom: tr.querySelector('.il-uom').value.trim() || null,
+      qty: Number(tr.querySelector('.il-qty').value || 0),
+      unit_price_fx: Number(tr.querySelector('.il-price').value || 0),
+      weight: Number(tr.querySelector('.il-weight').value || 0),
+      sell_price: tr.querySelector('.il-sell').value ? Number(tr.querySelector('.il-sell').value) : null
+    })).filter(l => l.description && l.qty > 0);
+    const costs = $$('#im-costs tr').map(tr => ({
+      cost_type: tr.querySelector('.ic-type').value,
+      description: tr.querySelector('.ic-desc').value.trim() || null,
+      amount: Number(tr.querySelector('.ic-amt').value || 0),
+      currency: tr.querySelector('.ic-cur').value,
+      fx_rate: Number(tr.querySelector('.ic-fx').value || 1),
+      alloc_basis: tr.querySelector('.ic-basis').value || null
+    })).filter(c => c.amount > 0);
+    if (!lines.length) return toast('أضف صنفاً واحداً على الأقل', 'err');
+    try {
+      const r = await api('/api/import-shipments', {method: 'POST', body: {
+        shipment_no: $('#im-no').value.trim() || ('IMP-' + Date.now().toString().slice(-6)),
+        supplier_id: +$('#im-sup').value, currency: $('#im-cur').value,
+        fx_rate: Number($('#im-fx').value || 1), ship_date: $('#im-ship').value || null,
+        arrival_date: $('#im-arr').value || null, warehouse_id: $('#im-wh').value ? +$('#im-wh').value : null,
+        alloc_basis: $('#im-basis').value, incoterm: $('#im-term').value,
+        forwarder_ref: $('#im-fwd').value.trim() || null, lines, costs}});
+      host.innerHTML = ''; toast('تم حفظ الشحنة'); screenImport();
+      importDetail(r.id);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+async function importDetail(id) {
+  const host = $('#imp-detail');
+  host.innerHTML = `<div class="card pad"><div class="skeleton"></div></div>`;
+  const d = await api('/api/import-shipments/' + id);
+  const x = d.shipment, alloc = d.alloc || [], t = d.totals || {};
+  host.innerHTML = `<div class="card pad">
+    <div class="section-title" style="margin-top:0">شحنة ${bdi(x.shipment_no)} — ${esc(x.supplier_name || '')}
+      <span class="chip ${x.status === 'posted' ? 'posted' : x.status === 'approved' ? 'approved' : x.status === 'void' ? 'muted' : 'draft'}">${esc(IMP_STATUS[x.status] || x.status)}</span></div>
+    <div class="btn-row" style="margin-bottom:8px">
+      <span class="tag">${esc(x.currency)} @ ${bdi(fmt(x.fx_rate, 4))}</span>
+      <span class="tag">قيمة البضاعة: <b>${bdi(fmt(t.goods))}</b></span>
+      <span class="tag">التكاليف: <b>${bdi(fmt(t.costs))}</b>${t.ratio == null ? '' : ' (' + fmt(t.ratio, 1) + '%)'}</span>
+      <span class="tag">التكلفة النهائية: <b>${bdi(fmt(t.landed))}</b></span>
+    </div>
+    <div class="table-wrap"><table class="data docs-table">
+      <thead><tr><th>الصنف</th><th>الكمية</th><th>قيمة الشراء</th><th>تكلفة موزعة</th>
+        <th>إجمالي التكلفة</th><th>تكلفة الوحدة</th><th class="hide-sm">سعر الشراء/وحدة</th><th class="hide-sm">سعر البيع</th></tr></thead>
+      <tbody>${alloc.map(a => `<tr>
+        <td>${esc(a.description)}</td>
+        <td class="num">${bdi(fmt(a.qty, 3))} ${esc(a.uom || '')}</td>
+        <td class="num">${bdi(fmt(a.goods_egp))}</td>
+        <td class="num">${bdi(fmt(a.cost_egp))}</td>
+        <td class="num"><b>${bdi(fmt(a.landed_egp))}</b></td>
+        <td class="num"><b>${bdi(fmt(a.unit_landed))}</b></td>
+        <td class="num hide-sm">${bdi(fmt(a.unit_purchase))}</td>
+        <td class="num hide-sm">${a.sell_price == null ? '—' : bdi(fmt(a.sell_price))}</td>
+      </tr>`).join('')}</tbody>
+      <tfoot><tr><td>الإجمالي</td><td></td><td class="num">${bdi(fmt(t.goods))}</td>
+        <td class="num">${bdi(fmt(t.costs))}</td><td class="num">${bdi(fmt(t.landed))}</td>
+        <td colspan="3">${t.top_item ? 'أعلى صنف تأثر: ' + esc(t.top_item) + ' (' + fmt(t.top_cost) + ')' : ''}</td></tr></tfoot>
+    </table></div>
+    <div class="section-title">أساس التعاقد: ${esc((d.incoterm || {}).name_ar || x.incoterm)}
+      ${x.forwarder_ref ? `<span class="tag">مرجع الشحن: ${esc(x.forwarder_ref)}</span>` : ''}</div>
+    <div class="field-row">
+      <div class="card pad" style="flex:1">
+        <div class="tag">داخل سعر المورد (لا تُوزّع)</div>
+        ${(d.costs_included || []).length ? (d.costs_included || []).map(c => `<div style="font-size:13px;padding:3px 0">
+          ${esc(c.type_name || c.cost_type)} — ${bdi(fmt(c.amount))} ${esc(c.currency)}</div>`).join('')
+          : `<div class="tag" style="margin-top:6px">لا شيء — كل التكاليف علينا</div>`}
+      </div>
+      <div class="card pad" style="flex:1">
+        <div class="tag">تكاليف علينا (تُوزّع على الأصناف)</div>
+        ${(d.costs_ours || []).length ? (d.costs_ours || []).map(c => `<div style="font-size:13px;padding:3px 0">
+          ${esc(c.type_name || c.cost_type)} — ${bdi(fmt(c.amount_egp))} ج.م
+          <span class="tag">${esc(BASIS_LABEL[c.alloc_basis] || 'حسب الشحنة')}</span></div>`).join('')
+          : `<div class="tag" style="margin-top:6px">لا توجد تكاليف إضافية</div>`}
+      </div>
+    </div>
+    <div class="btn-row" style="margin-top:10px">
+      <button class="btn sm soft" id="imp-print">طباعة ملف الشحنة</button>
+      ${x.status === 'draft' ? `<button class="btn sm" id="imp-approve">اعتماد</button>` : ''}
+      ${x.status === 'approved' ? `<button class="btn sm" id="imp-post">ترحيل ورفع المخزون</button>` : ''}
+      ${x.status === 'posted' ? `<button class="btn sm ghost" id="imp-void">إلغاء وعكس القيد</button>` : ''}
+    </div>
+  </div>`;
+  $('#imp-print').onclick = () => printImport(d);
+  if ($('#imp-approve')) $('#imp-approve').onclick = async () => {
+    try { await api(`/api/import-shipments/${id}/approve`, {method: 'POST'}); toast('تم الاعتماد'); screenImport(); importDetail(id); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  if ($('#imp-post')) $('#imp-post').onclick = async () => {
+    try { const r = await api(`/api/import-shipments/${id}/post`, {method: 'POST'});
+      toast('تم الترحيل — قيد #' + r.entry_id); screenImport(); importDetail(id); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  if ($('#imp-void')) $('#imp-void').onclick = async () => {
+    if (!confirm('إلغاء الشحنة يعكس القيد ويخرج الكميات من المخزن. متأكد؟')) return;
+    try { const r = await api(`/api/import-shipments/${id}/void`, {method: 'POST'});
+      toast('تم الإلغاء — قيد عكسي #' + r.entry_id); screenImport(); importDetail(id); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  host.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+function printImport(d) {
+  const x = d.shipment, alloc = d.alloc || [], t = d.totals || {};
+  const host = document.createElement('div');
+  host.className = 'print-sheet';
+  host.innerHTML = `
+    <div class="ps-head">
+      <div>
+        <div class="ps-title">ملف شحنة استيراد — ${bdi(x.shipment_no)}</div>
+        <div class="ps-sub">${esc(x.supplier_name || '')}</div>
+        <div class="ps-sub">${esc(x.warehouse_name || '')}</div>
+      </div>
+      <div class="ps-meta">
+        <div>الشحن: ${bdi(fmtDate(x.ship_date))}</div>
+        <div>الوصول: ${bdi(fmtDate(x.arrival_date))}</div>
+        <div>${esc(x.currency)} @ ${bdi(fmt(x.fx_rate, 4))} — ${esc(IMP_STATUS[x.status] || x.status)}</div>
+        <div>${esc((d.incoterm || {}).name_ar || x.incoterm || '')}${x.forwarder_ref ? ' — مرجع ' + esc(x.forwarder_ref) : ''}</div>
+      </div>
+    </div>
+    <table class="ps-table">
+      <thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>قيمة الشراء</th>
+        <th>تكلفة موزعة</th><th>إجمالي التكلفة</th><th>تكلفة الوحدة</th><th>سعر البيع</th></tr></thead>
+      <tbody>${alloc.map((a, i) => `<tr><td>${i + 1}</td><td class="txt">${esc(a.description)}</td>
+        <td>${esc(a.uom || '')}</td><td>${bdi(fmt(a.qty, 3))}</td><td>${bdi(fmt(a.goods_egp))}</td>
+        <td>${bdi(fmt(a.cost_egp))}</td><td>${bdi(fmt(a.landed_egp))}</td>
+        <td>${bdi(fmt(a.unit_landed))}</td><td>${a.sell_price == null ? '—' : bdi(fmt(a.sell_price))}</td></tr>`).join('')}
+      </tbody>
+      <tfoot><tr class="ps-total"><td colspan="4">الإجمالي</td><td>${bdi(fmt(t.goods))}</td>
+        <td>${bdi(fmt(t.costs))}</td><td>${bdi(fmt(t.landed))}</td><td colspan="2"></td></tr></tfoot>
+    </table>
+    <table class="ps-table" style="margin-top:8px">
+      <thead><tr><th>بند التكلفة</th><th>المبلغ</th><th>بالجنيه</th><th>أساس التوزيع</th><th>التحميل</th></tr></thead>
+      <tbody>${(d.costs || []).map(c => `<tr><td class="txt">${esc(c.type_name || c.cost_type)}</td>
+        <td>${bdi(fmt(c.amount))} ${esc(c.currency)}</td><td>${bdi(fmt(c.amount_egp))}</td>
+        <td>${esc(BASIS_LABEL[c.alloc_basis] || 'حسب الشحنة')}</td>
+        <td>${c.ours === false ? 'داخل سعر المورد' : 'علينا'}</td></tr>`).join('')}</tbody>
+    </table>
+    <div class="ps-net">التكلفة النهائية للشحنة: <b>${bdi(fmt(t.landed))}</b> ج.م
+      ${t.ratio == null ? '' : ' — نسبة التكاليف ' + fmt(t.ratio, 1) + '%'}</div>
+    <div class="ps-actions">
+      <button class="btn" onclick="window.print()">طباعة / حفظ PDF</button>
+      <button class="btn ghost" onclick="this.closest('.print-sheet').remove()">إغلاق</button>
+    </div>`;
+  document.body.appendChild(host);
 }

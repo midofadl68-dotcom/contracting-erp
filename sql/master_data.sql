@@ -625,4 +625,240 @@ BEGIN
   END IF;
 END $$;
 
+
+-- ============================================================
+-- حسابات الاستيراد وتكلفة الوصول (Landed cost) — 2026-12-25
+-- ============================================================
+INSERT INTO account(code, name, parent_code)
+VALUES ('12403', 'تكاليف استيراد تحت التوزيع', '124')
+ON CONFLICT (code) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS import_shipment (
+  id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  shipment_no   text NOT NULL UNIQUE,
+  supplier_id   int  NOT NULL REFERENCES party,
+  currency      char(3) NOT NULL DEFAULT 'USD',
+  fx_rate       numeric(12,6) NOT NULL DEFAULT 1 CHECK (fx_rate > 0),
+  ship_date     date,
+  arrival_date  date,
+  warehouse_id  int REFERENCES warehouse,
+  alloc_basis   text NOT NULL DEFAULT 'value' CHECK (alloc_basis IN ('value','qty','weight')),
+  status        text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','approved','posted','void')),
+  notes         text,
+  journal_entry_id bigint REFERENCES journal_entry,
+  created_by    text,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  posted_at     timestamptz,
+  voided_at     timestamptz
+);
+CREATE TABLE IF NOT EXISTS import_shipment_line (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  shipment_id  bigint NOT NULL REFERENCES import_shipment ON DELETE CASCADE,
+  item_code    text REFERENCES item,
+  description  text NOT NULL,
+  uom          text,
+  qty          numeric(18,3) NOT NULL CHECK (qty > 0),
+  unit_price_fx numeric(18,4) NOT NULL DEFAULT 0 CHECK (unit_price_fx >= 0),
+  weight       numeric(18,3) NOT NULL DEFAULT 0 CHECK (weight >= 0),
+  sell_price   numeric(18,2),
+  sort_order   int NOT NULL DEFAULT 0
+);
+-- أنواع بنود التكلفة: قائمة افتراضية قابلة للتوسّع من الشاشة
+CREATE TABLE IF NOT EXISTS import_cost_type (
+  code       text PRIMARY KEY,
+  name       text NOT NULL,
+  alloc_basis text NOT NULL DEFAULT 'value' CHECK (alloc_basis IN ('value','qty','weight')),
+  sort_order int NOT NULL DEFAULT 0,
+  is_active  boolean NOT NULL DEFAULT true
+);
+INSERT INTO import_cost_type(code, name, alloc_basis, sort_order) VALUES
+  ('sea_freight', 'شحن بحري',      'value', 1),
+  ('air_freight', 'شحن جوي',       'weight', 2),
+  ('insurance',   'تأمين',         'value', 3),
+  ('customs',     'جمارك',         'value', 4),
+  ('clearance',   'تخليص',         'value', 5),
+  ('inland',      'نقل داخلي',     'weight', 6),
+  ('bank',        'مصاريف بنكية',  'value', 7),
+  ('other',       'رسوم متنوعة',   'value', 8)
+ON CONFLICT (code) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS import_cost (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  shipment_id  bigint NOT NULL REFERENCES import_shipment ON DELETE CASCADE,
+  cost_type    text NOT NULL,
+  description  text,
+  amount       numeric(18,2) NOT NULL CHECK (amount > 0),
+  currency     char(3) NOT NULL DEFAULT 'EGP',
+  fx_rate      numeric(12,6) NOT NULL DEFAULT 1 CHECK (fx_rate > 0),
+  amount_egp   numeric(18,2) NOT NULL CHECK (amount_egp > 0),
+  alloc_basis  text CHECK (alloc_basis IN ('value','qty','weight')),
+  sort_order   int NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS import_shipment_line_idx ON import_shipment_line(shipment_id);
+CREATE INDEX IF NOT EXISTS import_cost_idx ON import_cost(shipment_id);
+
+-- أساس التعاقد في الشحن (Incoterms): يحدد ما هو داخل سعر المورد وما يقع علينا
+ALTER TABLE import_shipment ADD COLUMN IF NOT EXISTS incoterm text NOT NULL DEFAULT 'CIF';
+ALTER TABLE import_shipment ADD COLUMN IF NOT EXISTS forwarder_ref text;
+ALTER TABLE import_cost ADD COLUMN IF NOT EXISTS is_ours boolean;
+
+CREATE TABLE IF NOT EXISTS incoterm_rule (
+  term           text PRIMARY KEY,
+  name_ar        text NOT NULL,
+  included_types text[] NOT NULL DEFAULT '{}'
+);
+INSERT INTO incoterm_rule(term, name_ar, included_types) VALUES
+  ('EXW', 'التسليم في المصنع (EXW)',            '{}'),
+  ('FCA', 'التسليم للناقل (FCA)',                '{}'),
+  ('FAS', 'التسليم بجانب السفينة (FAS)',         '{}'),
+  ('FOB', 'التسليم على ظهر السفينة (FOB)',       '{}'),
+  ('CFR', 'التكلفة والشحن (CFR)',                '{sea_freight}'),
+  ('CIF', 'التكلفة والتأمين والشحن (CIF)',       '{sea_freight,insurance}'),
+  ('CPT', 'النقل مدفوع إلى (CPT)',               '{sea_freight,air_freight}'),
+  ('CIP', 'النقل والتأمين مدفوعان (CIP)',        '{sea_freight,air_freight,insurance}'),
+  ('DAP', 'التسليم في المكان (DAP)',             '{sea_freight,air_freight,insurance,inland}'),
+  ('DPU', 'التسليم في المكان بعد التفريغ (DPU)', '{sea_freight,air_freight,insurance,inland}'),
+  ('DDP', 'التسليم شامل الرسوم (DDP)',           '{sea_freight,air_freight,insurance,customs,clearance,inland}')
+ON CONFLICT (term) DO NOTHING;
+
+-- دفتر اليومية يقبل قيداً بلا مستند عندما يكون مستند الإثبات هو الشحنة نفسها
+ALTER TABLE journal_entry ALTER COLUMN document_id DROP NOT NULL;
+
+-- توزيع التكاليف وتكلفة الوحدة النهائية لكل بند
+CREATE OR REPLACE FUNCTION fn_import_alloc(p_id bigint)
+RETURNS TABLE(line_id bigint, description text, uom text, qty numeric, goods_egp numeric,
+              cost_egp numeric, landed_egp numeric, unit_landed numeric, unit_purchase numeric,
+              sell_price numeric, basis text)
+LANGUAGE plpgsql AS $$
+DECLARE s import_shipment; tot_goods numeric; tot_qty numeric; tot_weight numeric; c record;
+  base numeric; c_alloc numeric; l record; inc text[];
+BEGIN
+  SELECT * INTO s FROM import_shipment WHERE id = p_id;
+  SELECT coalesce(r.included_types, '{}') INTO inc FROM incoterm_rule r WHERE r.term = s.incoterm;
+  inc := coalesce(inc, '{}');
+  SELECT coalesce(sum(l.qty * l.unit_price_fx * s.fx_rate),0), coalesce(sum(l.qty),0),
+         coalesce(sum(l.weight),0)
+    INTO tot_goods, tot_qty, tot_weight
+    FROM import_shipment_line l WHERE l.shipment_id = p_id;
+  FOR l IN SELECT * FROM import_shipment_line WHERE shipment_id = p_id ORDER BY sort_order, id LOOP
+    line_id := l.id; description := l.description; uom := l.uom; qty := l.qty;
+    goods_egp := round(l.qty * l.unit_price_fx * s.fx_rate, 2);
+    unit_purchase := round(l.unit_price_fx * s.fx_rate, 4);
+    sell_price := l.sell_price; basis := s.alloc_basis;
+    cost_egp := 0;
+    FOR c IN SELECT * FROM import_cost WHERE shipment_id = p_id
+              AND coalesce(is_ours, NOT (cost_type = ANY(inc))) LOOP
+      base := CASE coalesce(c.alloc_basis, s.alloc_basis)
+                WHEN 'qty' THEN tot_qty
+                WHEN 'weight' THEN tot_weight
+                ELSE tot_goods END;
+      IF coalesce(base,0) = 0 THEN CONTINUE; END IF;
+      c_alloc := CASE coalesce(c.alloc_basis, s.alloc_basis)
+                   WHEN 'qty' THEN c.amount_egp * l.qty / base
+                   WHEN 'weight' THEN c.amount_egp * l.weight / base
+                   ELSE c.amount_egp * (l.qty * l.unit_price_fx * s.fx_rate) / base END;
+      cost_egp := cost_egp + c_alloc;
+    END LOOP;
+    cost_egp := round(cost_egp, 2);
+    landed_egp := goods_egp + cost_egp;
+    unit_landed := round(landed_egp / l.qty, 4);
+    RETURN NEXT;
+  END LOOP;
+END $$;
+
+-- ترحيل الشحنة: مخزون بالتكلفة النهائية + قيد (مخزون / مورد خارجي + تكاليف استيراد)
+CREATE OR REPLACE FUNCTION post_import_shipment(p_id bigint) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE s import_shipment; e bigint; per int; d date; a record;
+  inv_acct text; goods_total numeric := 0; cost_total numeric := 0;
+BEGIN
+  SELECT * INTO s FROM import_shipment WHERE id = p_id FOR UPDATE;
+  IF s.id IS NULL THEN RAISE EXCEPTION 'الشحنة غير موجودة'; END IF;
+  IF s.status = 'posted' THEN RAISE EXCEPTION 'الشحنة مرحّلة بالفعل'; END IF;
+  IF s.status = 'void' THEN RAISE EXCEPTION 'الشحنة ملغاة'; END IF;
+  IF s.warehouse_id IS NULL THEN RAISE EXCEPTION 'حدد المخزن الذي تدخله الشحنة'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM import_shipment_line WHERE shipment_id = p_id) THEN
+    RAISE EXCEPTION 'الشحنة بلا أصناف'; END IF;
+  d := coalesce(s.arrival_date, s.ship_date, current_date);
+  SELECT id INTO per FROM fiscal_period WHERE is_open AND d BETWEEN start_date AND end_date LIMIT 1;
+  IF per IS NULL THEN RAISE EXCEPTION 'لا توجد فترة مالية مفتوحة لتاريخ الشحنة'; END IF;
+  SELECT CASE WHEN w.project_id IS NULL THEN '12301' ELSE '12302' END INTO inv_acct
+    FROM warehouse w WHERE w.id = s.warehouse_id;
+
+  INSERT INTO journal_entry(entry_date, period_id, document_id, status, created_by)
+  VALUES (d, per, NULL, 'draft', 'system:import') RETURNING id INTO e;
+
+  FOR a IN SELECT * FROM fn_import_alloc(p_id) LOOP
+    goods_total := goods_total + a.goods_egp;
+    cost_total := cost_total + a.cost_egp;
+    INSERT INTO stock_balance(item_code, warehouse_id, qty, value)
+    SELECT l.item_code, s.warehouse_id, a.qty, a.landed_egp
+      FROM import_shipment_line l WHERE l.id = a.line_id AND l.item_code IS NOT NULL
+    ON CONFLICT (item_code, warehouse_id) DO UPDATE
+      SET qty = stock_balance.qty + excluded.qty,
+          value = stock_balance.value + excluded.value;
+  END LOOP;
+
+  INSERT INTO journal_line(entry_id, account_code, debit, credit)
+  VALUES (e, inv_acct, goods_total + cost_total, 0);
+  INSERT INTO journal_line(entry_id, account_code, debit, credit)
+  VALUES (e, '21102', 0, goods_total);
+  IF cost_total <> 0 THEN
+    INSERT INTO journal_line(entry_id, account_code, debit, credit)
+    VALUES (e, '12403', 0, cost_total);
+  END IF;
+
+  UPDATE journal_entry SET status = 'approved' WHERE id = e;
+  UPDATE journal_entry SET status = 'posted' WHERE id = e;
+  UPDATE import_shipment SET status = 'posted', posted_at = now(), journal_entry_id = e WHERE id = p_id;
+  RETURN e;
+END $$;
+
+-- إلغاء شحنة مرحّلة: قيد عكسي + إخراج الكميات من المخزن
+CREATE OR REPLACE FUNCTION void_import_shipment(p_id bigint) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE s import_shipment; e bigint; per int; a record; inv_acct text;
+  goods_total numeric := 0; cost_total numeric := 0; d date;
+BEGIN
+  SELECT * INTO s FROM import_shipment WHERE id = p_id FOR UPDATE;
+  IF s.id IS NULL THEN RAISE EXCEPTION 'الشحنة غير موجودة'; END IF;
+  IF s.status <> 'posted' THEN RAISE EXCEPTION 'الإلغاء للمرحّل فقط'; END IF;
+  d := current_date;
+  SELECT id INTO per FROM fiscal_period WHERE is_open AND d BETWEEN start_date AND end_date LIMIT 1;
+  IF per IS NULL THEN RAISE EXCEPTION 'لا توجد فترة مفتوحة'; END IF;
+  SELECT CASE WHEN w.project_id IS NULL THEN '12301' ELSE '12302' END INTO inv_acct
+    FROM warehouse w WHERE w.id = s.warehouse_id;
+
+  FOR a IN SELECT * FROM fn_import_alloc(p_id) LOOP
+    goods_total := goods_total + a.goods_egp;
+    cost_total := cost_total + a.cost_egp;
+    UPDATE stock_balance b SET qty = b.qty - a.qty, value = b.value - a.landed_egp
+      FROM import_shipment_line l
+     WHERE l.id = a.line_id AND l.item_code IS NOT NULL
+       AND b.item_code = l.item_code AND b.warehouse_id = s.warehouse_id;
+  END LOOP;
+
+  INSERT INTO journal_entry(entry_date, period_id, document_id, status, created_by)
+  VALUES (d, per, NULL, 'draft', 'system:import-void') RETURNING id INTO e;
+  INSERT INTO journal_line(entry_id, account_code, debit, credit)
+  VALUES (e, inv_acct, 0, goods_total + cost_total);
+  INSERT INTO journal_line(entry_id, account_code, debit, credit)
+  VALUES (e, '21102', goods_total, 0);
+  IF cost_total <> 0 THEN
+    INSERT INTO journal_line(entry_id, account_code, debit, credit)
+    VALUES (e, '12403', cost_total, 0);
+  END IF;
+  UPDATE journal_entry SET status = 'approved' WHERE id = e;
+  UPDATE journal_entry SET status = 'posted' WHERE id = e;
+  UPDATE import_shipment SET status = 'void', voided_at = now() WHERE id = p_id;
+  RETURN e;
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON import_shipment, import_shipment_line, import_cost, import_cost_type TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE import_shipment_id_seq, import_shipment_line_id_seq, import_cost_id_seq TO erp_api';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION post_import_shipment(bigint), void_import_shipment(bigint) TO erp_api';
+  END IF;
+END $$;
+
 COMMIT;
