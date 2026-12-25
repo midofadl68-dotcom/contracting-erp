@@ -585,6 +585,35 @@ def boq_import(body: BoqImport, s=Session):
         added += 1
     return {"added": added}
 
+@app.get("/api/account-ledger")
+def account_ledger(code: str, date_from: date, date_to: date, s=Session):
+    """كشف حركة حساب: رصيد افتتاحي + الحركات في الفترة + رصيد ختامي (من القيود المرحّلة)."""
+    db, _ = s
+    acc = db.execute("SELECT code, name, parent_code, is_postable FROM account WHERE code=%s", [code]).fetchone()
+    if not acc:
+        raise HTTPException(404, "الحساب غير موجود")
+    opening = db.execute(
+        "SELECT coalesce(sum(l.debit),0) AS dr, coalesce(sum(l.credit),0) AS cr FROM journal_line l "
+        "JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+        "WHERE l.account_code=%s AND e.entry_date < %s", [code, date_from]).fetchone()
+    rows = db.execute(
+        "SELECT e.id AS entry_id, e.entry_date, l.debit, l.credit, l.cost_code, "
+        "  p.name AS project_name, l.party_id, pt.name AS party_name "
+        "FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+        "LEFT JOIN project p ON p.id=l.project_id LEFT JOIN party pt ON pt.id=l.party_id "
+        "WHERE l.account_code=%s AND e.entry_date BETWEEN %s AND %s "
+        "ORDER BY e.entry_date, e.id, l.id", [code, date_from, date_to]).fetchall()
+    dr = sum(float(r["debit"] or 0) for r in rows)
+    cr = sum(float(r["credit"] or 0) for r in rows)
+    return {
+        "account": acc,
+        "opening": float(opening["dr"]) - float(opening["cr"]),
+        "lines": rows,
+        "period_debit": dr,
+        "period_credit": cr,
+        "closing": float(opening["dr"]) - float(opening["cr"]) + dr - cr,
+    }
+
 @app.get("/api/deduction-types")
 def deduction_types(s=Session):
     """أنواع استقطاعات المستخلصات: النسبة/المبلغ والحساب المدين."""

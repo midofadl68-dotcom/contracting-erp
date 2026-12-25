@@ -31,6 +31,7 @@ const ico = {
   reports:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V4"/><path d="M4 20h16"/><path d="M8 16v-5M12.5 16V7M17 16v-8"/></svg>',
   cart:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 4h2l2.2 10.2a2 2 0 0 0 2 1.6h7.4a2 2 0 0 0 2-1.6L21 7H6"/><circle cx="10" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/></svg>',
   box:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 3 7.5v9L12 21l9-4.5v-9z"/><path d="M3 7.5 12 12l9-4.5"/><path d="M12 12v9"/></svg>',
+  tree:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4v14a2 2 0 0 0 2 2h12"/><path d="M5 9h6M5 14h9M5 19h5"/><rect x="3" y="2.5" width="4" height="4" rx="1"/></svg>',
   master:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>',
   settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1 2 2 0 1 1-4 0 1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 3 15a2 2 0 1 1 0-4 1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 9.6 4.4a2 2 0 1 1 4 0 1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.6 1.6 0 0 0 20.4 11a2 2 0 1 1 0 4z"/></svg>',
   plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>',
@@ -132,6 +133,7 @@ const NAV = [
   {hash: '#/documents', key: 'documents', label: 'المستندات', icon: ico.docs},
   {hash: '#/purchasing', key: 'purchasing', label: 'المشتريات', icon: ico.cart},
   {hash: '#/stock', key: 'stock', label: 'المخزون', icon: ico.box},
+  {hash: '#/accounts', key: 'accounts', label: 'الحسابات', icon: ico.tree},
   {hash: '#/reports', key: 'reports', label: 'التقارير', icon: ico.reports},
   {hash: '#/master/parties', key: 'master', label: 'البيانات الأساسية', icon: ico.master},
   {hash: '#/settings', key: 'settings', label: 'الإعدادات', icon: ico.settings}
@@ -180,6 +182,7 @@ function route() {
     if (a === 'projects' && b) return screenBoq(b);
     if (a === 'projects') return screenProjects();
     if (a === 'master') return screenMaster(b || 'parties');
+    if (a === 'accounts') return screenAccounts();
     if (a === 'reports') return screenReports();
     if (a === 'users') return screenUsers();
     if (a === 'settings') return screenSettings();
@@ -1532,4 +1535,99 @@ function printIpc(d, x) {
       <button class="btn ghost" onclick="this.closest('.print-sheet').remove()">إغلاق</button>
     </div>`;
   document.body.appendChild(host);
+}
+
+
+/* ============================================================
+   شجرة الحسابات + كشف حركة حساب
+   ============================================================ */
+const accState = {q: '', open: new Set(['1', '2', '3', '4', '5', '6']), rows: [], sel: null};
+
+async function screenAccounts() {
+  shell('accounts', `<div class="title">دليل الحسابات <small>شجرة قابلة للفتح — اضغط أي حساب لعرض حركته</small></div>
+    <div class="btn-row"><button class="btn sm ghost" id="acc-expand">فتح الكل</button>
+      <button class="btn sm ghost" id="acc-collapse">قفل الكل</button></div>`,
+    `<div class="card pad" style="margin-bottom:10px">
+      <label class="field"><span>بحث بالكود أو الاسم</span><input id="acc-q" placeholder="مثال: 127 أو محتجزات" value="${esc(accState.q)}"></label>
+    </div>
+    <div id="acc-tree"><div class="card pad"><div class="skeleton"></div></div></div>
+    <div id="acc-ledger" style="margin-top:12px"></div>`);
+
+  const d = await api('/api/accounts');
+  accState.rows = d.accounts || [];
+
+  const draw = () => {
+    const q = accState.q.trim().toLowerCase();
+    const byParent = {};
+    accState.rows.forEach(r => {
+      const p = r.parent_code || '__root__';
+      (byParent[p] = byParent[p] || []).push(r);
+    });
+    const matches = r => !q || r.code.includes(q) || (r.name || '').toLowerCase().includes(q);
+    const subtreeHas = code => accState.rows.some(r => (r.code === code || r.code.startsWith(code)) && matches(r));
+    const renderNode = (r, depth) => {
+      const kids = (byParent[r.code] || []).filter(k => !q || subtreeHas(k.code));
+      const self = matches(r);
+      if (q && !self && !kids.length) return '';
+      const open = accState.open.has(r.code) || !!q;
+      const pad = 10 + depth * 18;
+      return `<div class="acc-node" data-code="${esc(r.code)}" style="padding:7px 12px;padding-inline-start:${pad}px;
+          display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--line);cursor:pointer">
+        ${kids.length ? `<span style="width:14px;color:var(--muted)">${open ? '▾' : '▸'}</span>` : '<span style="width:14px"></span>'}
+        <span class="tag">${bdi(r.code)}</span>
+        <span style="flex:1">${esc(r.name)}</span>
+        ${r.is_postable ? '' : '<span class="tag">رئيسي</span>'}
+      </div>` + (open ? kids.map(k => renderNode(k, depth + 1)).join('') : '');
+    };
+    const roots = (byParent['__root__'] || []);
+    $('#acc-tree').innerHTML = `<div class="card" style="padding:0">${roots.map(r => renderNode(r, 0)).join('')}</div>`;
+    $$('#acc-tree .acc-node').forEach(el => el.onclick = () => {
+      const code = el.dataset.code;
+      const row = accState.rows.find(r => r.code === code);
+      const kids = accState.rows.filter(r => r.parent_code === code);
+      if (kids.length && !accState.q) {
+        if (accState.open.has(code)) accState.open.delete(code); else accState.open.add(code);
+        draw();
+        return;
+      }
+      showLedger(code, row);
+    });
+  };
+
+  const showLedger = async (code, row) => {
+    $('#acc-ledger').innerHTML = `<div class="card pad"><div class="skeleton"></div></div>`;
+    const from = today().slice(0, 4) + '-01-01';
+    const to = today();
+    try {
+      const d2 = await api(`/api/account-ledger?code=${encodeURIComponent(code)}&date_from=${from}&date_to=${to}`);
+      const lines = d2.lines || [];
+      $('#acc-ledger').innerHTML = `
+        <div class="card pad">
+          <div class="section-title" style="margin-top:0">كشف حساب ${bdi(code)} — ${esc(row?.name || '')}</div>
+          <div class="btn-row" style="margin-bottom:8px">
+            <span class="tag">رصيد افتتاحي: <b>${bdi(fmt(d2.opening))}</b></span>
+            <span class="tag">مدين الفترة: <b>${bdi(fmt(d2.period_debit))}</b></span>
+            <span class="tag">دائن الفترة: <b>${bdi(fmt(d2.period_credit))}</b></span>
+            <span class="tag">رصيد ختامي: <b>${bdi(fmt(d2.closing))}</b></span>
+          </div>
+          ${lines.length ? `<div class="table-wrap"><table class="data">
+            <thead><tr><th>التاريخ</th><th>قيد</th><th>المشروع</th><th>الطرف</th><th>مدين</th><th>دائن</th></tr></thead>
+            <tbody>${lines.map(l => `<tr>
+              <td>${bdi(fmtDate(l.entry_date))}</td>
+              <td>#${l.entry_id}</td>
+              <td>${esc(l.project_name || '—')}</td>
+              <td>${esc(l.party_name || '—')}</td>
+              <td class="num">${+l.debit ? bdi(fmt(l.debit)) : '—'}</td>
+              <td class="num">${+l.credit ? bdi(fmt(l.credit)) : '—'}</td>
+            </tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد حركات مرحّلة في هذه الفترة</div>'}
+        </div>`;
+    } catch (e) {
+      $('#acc-ledger').innerHTML = `<div class="alert err">${esc(e.message)}</div>`;
+    }
+  };
+
+  $('#acc-q').oninput = e => { accState.q = e.target.value; draw(); };
+  $('#acc-expand').onclick = () => { accState.rows.forEach(r => accState.open.add(r.code)); draw(); };
+  $('#acc-collapse').onclick = () => { accState.open.clear(); draw(); };
+  draw();
 }
