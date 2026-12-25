@@ -14,6 +14,10 @@ from decimal import Decimal
 from fastapi import HTTPException, Response, UploadFile, File as FastFile
 from pydantic import BaseModel, Field
 
+class BackupIn(BaseModel):
+    note: str | None = Field(default=None, max_length=200)
+
+
 KEEP_BACKUPS = 10          # آخر 10 نسخ فقط
 NIGHTLY_EVERY_HOURS = 22   # نسخة تلقائية عند أول زيارة بعد انقضاء المدة
 MAX_FILE_BYTES = 15 * 1024 * 1024
@@ -104,9 +108,6 @@ def build_dump(db) -> tuple[bytes, int, int]:
 
 def install(app):
     from app import Session
-
-    class BackupIn(BaseModel):
-        note: str | None = Field(default=None, max_length=200)
 
     def _make_backup(db, kind: str, who: str | None, note: str | None = None):
         data, table_count, row_count = build_dump(db)

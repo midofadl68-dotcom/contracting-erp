@@ -15,6 +15,12 @@ from datetime import date, timedelta
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+class AskIn(BaseModel):
+    """سؤال المستخدم للمساعد (قراءة فقط)."""
+    question: str = Field(min_length=2, max_length=1000)
+    thread_id: int | None = None
+
+
 PROVIDERS = (("ANTHROPIC_API_KEY", "anthropic"), ("OPENAI_API_KEY", "openai"))
 MODEL_DEFAULT = {"anthropic": "claude-sonnet-4-5", "openai": "gpt-4.1"}
 
@@ -218,10 +224,6 @@ def install(app):
         if not t:
             raise HTTPException(404, "أداة غير معروفة")
         return {"name": name, "title": t["title"], "rows": db.execute(t["sql"]).fetchall()}
-
-    class AskIn(BaseModel):
-        question: str = Field(min_length=2, max_length=1000)
-        thread_id: int | None = None
 
     @app.post("/api/assistant/ask")
     def assistant_ask(body: AskIn, s=Session):
