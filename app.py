@@ -37,7 +37,7 @@ def db_error(_, exc):
         return JSONResponse({"detail": "حقل مطلوب ناقص"}, status_code=400)
     if isinstance(exc, psycopg.errors.CheckViolation):
         return JSONResponse({"detail": "قيمة خارج النطاق المسموح"}, status_code=400)
-    return JSONResponse({"detail": "العملية مرفوضة من قاعدة البيانات"}, status_code=400)
+    return JSONResponse({"detail": "العملية مرفوضة من قاعدة البيانات", "code": exc.sqlstate}, status_code=400)
 
 # رسائل التحقق من المدخلات بالعربية بدل رسائل pydantic الإنجليزية
 ARABIC_ERRORS = {
