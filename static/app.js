@@ -370,6 +370,8 @@ async function screenDocDetail(id) {
           <div><span class="tag">أنشأه</span><div>${esc(x.created_by_name || '—')}</div></div>
           <div><span class="tag">اعتمده</span><div>${esc(x.approved_by || '—')}</div></div>
           <div><span class="tag">رحّله</span><div>${esc(x.posted_by || '—')}</div></div>
+          <div><span class="tag">ض.ق.م المستخلص</span><div>${x.project_vat_inclusive ? 'شاملة (تُستخرج من الإجمالي)' : 'غير شاملة (تُضاف)'}</div></div>
+          ${x.notes ? `<div style="grid-column:1/-1"><span class="tag">ملاحظات</span><div>${esc(x.notes)}</div></div>` : ''}
         </div>
       </div>
       <div class="card">
@@ -800,10 +802,12 @@ const MD = {
              {n: 'vat_regime', l: 'النظام الضريبي', t: 'select', r: 1, o: () => VATS},
              {n: 'retention_pct', l: 'نسبة المحتجزات %', t: 'number', step: '0.01', min: '0', max: '100'},
              {n: 'tashwin_pct', l: 'نسبة التشوينات %', t: 'number', step: '0.01', min: '0', max: '100'},
-             {n: 'site_location', l: 'موقع العمل'}],
+             {n: 'site_location', l: 'موقع العمل'},
+             {n: 'ipc_vat_inclusive', l: 'المستخلصات شاملة ض.ق.م', t: 'check'}],
     label: r => `${r.code} — ${r.name}`,
     cols: [['code', 'الكود', r => r.code], ['name', 'المشروع', r => r.name], ['client_name', 'العميل', r => r.client_name || '—'],
-           ['contract_value', 'القيمة', r => fmt(r.contract_value)], ['contract_status', 'العقد', r => r.contract_status === 'approved' ? 'معتمد' : 'تحت المراجعة']]},
+           ['contract_value', 'القيمة', r => fmt(r.contract_value)], ['contract_status', 'العقد', r => r.contract_status === 'approved' ? 'معتمد' : 'تحت المراجعة'],
+           ['ipc_vat_inclusive', 'الضريبة', r => r.ipc_vat_inclusive ? 'شاملة' : 'غير شاملة']]},
   items: {title: 'الأصناف', path: '/items', key: 'code',
     fields: [{n: 'code', l: 'الكود', r: 1}, {n: 'name', l: 'الاسم', r: 1}, {n: 'uom', l: 'وحدة القياس', r: 1},
              {n: 'category', l: 'المجموعة', list: 'categories'},
@@ -870,6 +874,7 @@ function masterSheet(row) {
       return `<label class="field"><span>${x.l}${x.r ? ' *' : ''}</span><select name="${x.n}" ${req}>${x.empty ? '<option value="">— بدون —</option>' : ''}${opts}</select></label>`;
     }
     if (x.t === 'textarea') return `<label class="field"><span>${x.l}</span><textarea name="${x.n}" rows="2">${esc(val)}</textarea></label>`;
+    if (x.t === 'check') return `<label class="field"><span>${x.l}</span><select name="${x.n}"><option value="false" ${!val ? 'selected' : ''}>غير شاملة (تُضاف على الإجمالي)</option><option value="true" ${val ? 'selected' : ''}>شاملة (تُستخرج من الإجمالي)</option></select></label>`;
     return `<label class="field"><span>${x.l}${x.r ? ' *' : ''}</span><input name="${x.n}" type="${x.t || 'text'}" value="${esc(val)}" ${x.step ? `step="${x.step}"` : ''} ${x.min ? `min="${x.min}"` : ''} ${req}></label>`;
   };
   const host = document.createElement('div');
@@ -889,6 +894,7 @@ function masterSheet(row) {
     for (const x of meta.fields) {
       let v = form[x.n] ? form[x.n].value : '';
       if (x.t === 'number') { if (v === '') continue; v = Number(v); }
+      else if (x.t === 'check') v = v === 'true';
       else if (x.n === 'client_id' || x.n === 'project_id') v = v === '' ? null : Number(v);
       body[x.n] = v;
     }

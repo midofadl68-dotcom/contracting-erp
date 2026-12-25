@@ -244,3 +244,55 @@ BEGIN
 END $$;
 
 COMMIT;
+
+-- ============================================================
+-- خيار الضريبة على مستوى المشروع: مستخلصات شاملة ض.ق.م أو غير شاملة
+-- ============================================================
+BEGIN;
+ALTER TABLE project ADD COLUMN IF NOT EXISTS ipc_vat_inclusive boolean NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION post_ipc(p_doc bigint) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE e bigint := open_entry(p_doc, ARRAY['IPC','FINAL_IPC']); d document; p project;
+  gross numeric; vat numeric; rev numeric; ret numeric; ded numeric; r numeric; dd record;
+BEGIN
+  SELECT * INTO d FROM document WHERE id=p_doc;
+  SELECT * INTO p FROM project WHERE id=d.project_id;
+  IF p.vat_regime IS DISTINCT FROM 'standard_14' THEN RAISE EXCEPTION 'النظام الضريبي غير مدعوم بعد'; END IF;
+  SELECT rate INTO r FROM tax_code WHERE code='VAT_OUT' AND valid_from<=d.doc_date
+    ORDER BY valid_from DESC LIMIT 1;
+  SELECT round(sum(qty*unit_price)*d.fx_rate,2) INTO gross FROM document_line WHERE document_id=p_doc;
+  IF r IS NULL OR gross IS NULL THEN RAISE EXCEPTION 'لا توجد بنود أو نسبة ضريبة'; END IF;
+
+  -- شاملة الضريبة: تُستخرج من الإجمالي — غير شاملة: تُضاف على الإجمالي
+  IF p.ipc_vat_inclusive THEN
+    vat := round(gross - gross/(1+r), 2);
+    rev := gross - vat;
+  ELSE
+    vat := round(gross*r,2);
+    rev := gross;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM document_deduction WHERE document_id=p_doc) THEN
+    ret := round(rev*p.retention_pct/100,2);
+    PERFORM add_line(e,'12201',rev+vat-ret,0,p.id,NULL,p.client_id);
+    PERFORM add_line(e,'12202',ret,0,p.id,NULL,p.client_id);
+  ELSE
+    SELECT coalesce(sum(cur_amount),0) INTO ded FROM document_deduction WHERE document_id=p_doc;
+    PERFORM add_line(e,'12201',rev+vat-ded,0,p.id,NULL,p.client_id);
+    FOR dd IN SELECT dt.account_code, dd2.cur_amount
+              FROM document_deduction dd2 JOIN deduction_type dt ON dt.code=dd2.type_code
+              WHERE dd2.document_id=p_doc AND dd2.cur_amount <> 0 LOOP
+      PERFORM add_line(e, dd.account_code, dd.cur_amount, 0, p.id, NULL, p.client_id);
+    END LOOP;
+  END IF;
+
+  IF coalesce(d.rounding_diff,0) <> 0 THEN
+    PERFORM add_line(e,'12201',d.rounding_diff,0,p.id,NULL,p.client_id);
+    PERFORM add_line(e,'61206',0,d.rounding_diff,p.id,NULL,NULL);
+  END IF;
+
+  PERFORM add_line(e,'41101',0,rev,p.id);
+  PERFORM add_line(e,'21301',0,vat,p.id);
+  PERFORM close_entry(e,p_doc);
+END $$;
+COMMIT;

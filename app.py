@@ -367,7 +367,8 @@ def document_detail(doc_id: int, s=Session):
     """تفاصيل مستند: الرأس والبنود ومن أنشأه/اعتمده/رحّله والقيد المحاسبي الناتج."""
     db, user = s
     d = db.execute(
-        "SELECT d.*, p.name AS project_name, pt.name AS party_name, u.username AS created_by_name "
+        "SELECT d.*, p.name AS project_name, p.ipc_vat_inclusive AS project_vat_inclusive, "
+        "  pt.name AS party_name, u.username AS created_by_name "
         "FROM document d LEFT JOIN project p ON p.id=d.project_id "
         "LEFT JOIN party pt ON pt.id=d.party_id LEFT JOIN app_user u ON u.id=d.created_by "
         "WHERE d.id=%s", [doc_id]).fetchone()
@@ -614,10 +615,11 @@ class ProjectIn(BaseModel):
     retention_pct: Decimal = Field(default=Decimal("5"), ge=0, le=100)
     tashwin_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     site_location: str | None = Field(default=None, max_length=200)
+    ipc_vat_inclusive: bool = False
 
 PROJECT_SELECT = ("SELECT p.id, p.code, p.name, p.client_id, c.name AS client_name, p.contract_value, "
                   "p.contract_date, p.vat_regime, p.retention_pct, p.tashwin_pct, p.contract_status, "
-                  "p.site_location FROM project p JOIN party c ON c.id = p.client_id")
+                  "p.site_location, p.ipc_vat_inclusive FROM project p JOIN party c ON c.id = p.client_id")
 
 def ensure_client(db, client_id: int):
     row = db.execute("SELECT kind FROM party WHERE id=%s", [client_id]).fetchone()
@@ -638,9 +640,11 @@ def create_project(body: ProjectIn, s=Session):
     ensure_client(db, body.client_id)
     row = db.execute(
         "INSERT INTO project(code, name, client_id, contract_value, contract_date, vat_regime, "
-        "retention_pct, tashwin_pct, site_location) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        "retention_pct, tashwin_pct, site_location, ipc_vat_inclusive) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
         [body.code.strip(), body.name.strip(), body.client_id, body.contract_value, body.contract_date,
-         body.vat_regime, body.retention_pct, body.tashwin_pct, clean(body.site_location)]).fetchone()
+         body.vat_regime, body.retention_pct, body.tashwin_pct, clean(body.site_location),
+         body.ipc_vat_inclusive]).fetchone()
     return db.execute(PROJECT_SELECT + " WHERE p.id = %s", [row["id"]]).fetchone()
 
 @app.put("/projects/{project_id}")
@@ -651,9 +655,11 @@ def update_project(project_id: int, body: ProjectIn, s=Session):
     # حالة العقد لا تُعدّل من هنا: لها مسار المراجعة والاعتماد الخاص بها
     row = db.execute(
         "UPDATE project SET code=%s, name=%s, client_id=%s, contract_value=%s, contract_date=%s, "
-        "vat_regime=%s, retention_pct=%s, tashwin_pct=%s, site_location=%s WHERE id=%s RETURNING id",
+        "vat_regime=%s, retention_pct=%s, tashwin_pct=%s, site_location=%s, ipc_vat_inclusive=%s "
+        "WHERE id=%s RETURNING id",
         [body.code.strip(), body.name.strip(), body.client_id, body.contract_value, body.contract_date,
-         body.vat_regime, body.retention_pct, body.tashwin_pct, clean(body.site_location), project_id]).fetchone()
+         body.vat_regime, body.retention_pct, body.tashwin_pct, clean(body.site_location),
+         body.ipc_vat_inclusive, project_id]).fetchone()
     if not row:
         raise HTTPException(404, "المشروع غير موجود")
     return db.execute(PROJECT_SELECT + " WHERE p.id = %s", [project_id]).fetchone()
