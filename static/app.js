@@ -385,6 +385,25 @@ async function screenDocDetail(id) {
             <td class="num">${l.credit ? bdi(fmt(l.credit)) : '—'}</td></tr>`).join('') || '<tr><td colspan="6">لا توجد بنود</td></tr>'}</tbody>
         </table></div>
       </div>
+      ${(d.deductions || []).length ? `<div class="card">
+        <div class="section-title" style="margin:0;padding:12px 14px 6px">الاستقطاعات</div>
+        <div class="table-wrap"><table class="data">
+          <thead><tr><th>النوع</th><th>الحساب</th><th>النسبة</th><th>سابق</th><th>حالي</th><th>كلي</th></tr></thead>
+          <tbody>${d.deductions.map(x => `<tr>
+            <td>${esc(x.type_name)}</td>
+            <td>${bdi(x.account_code || '—')}</td>
+            <td class="num">${x.calc === 'percent' ? bdi(x.rate) + '%' : 'مبلغ ثابت'}</td>
+            <td class="num">${+x.prev_amount ? bdi(fmt(x.prev_amount)) : '—'}</td>
+            <td class="num">${+x.cur_amount ? bdi(fmt(x.cur_amount)) : '—'}</td>
+            <td class="num">${+x.total_amount ? bdi(fmt(x.total_amount)) : '—'}</td>
+          </tr>`).join('')}
+          <tr style="font-weight:700">
+            <td colspan="4">إجمالي الاستقطاعات (حالي)</td>
+            <td class="num">${bdi(fmt(d.deductions_total))}</td>
+            <td class="num">صافي المستحق: ${bdi(fmt(d.net_amount))}</td>
+          </tr></tbody>
+        </table></div>
+      </div>` : ''}
       <div class="card pad">
         <div class="section-title" style="margin-top:0">سلسلة المستند</div>
         <div style="font-size:13.5px;display:grid;gap:6px">
@@ -430,8 +449,8 @@ async function screenDocDetail(id) {
    إنشاء مستند — معالج خطوة بخطوة
    ============================================================ */
 const DOC_META = {
-  IPC: {project: 1, lines: 'items'},
-  FINAL_IPC: {project: 1, lines: 'items'},
+  IPC: {project: 1, lines: 'items', deductions: 1},
+  FINAL_IPC: {project: 1, lines: 'items', deductions: 1},
   SUP_INV: {project: 1, party: 'supplier', lines: 'items'},
   PR: {project: 1, lines: 'items'},
   PO: {project: 1, party: 'supplier', lines: 'items'},
@@ -458,6 +477,13 @@ function newWizard(type) {
     ts: Date.now()
   };
   if (w.type) w.step = 2;
+  const meta = DOC_META[w.type];
+  if (meta && meta.deductions) {
+    w.deds = (S.look?.deduction_types || []).filter(t => t.is_active).map(t => ({
+      type_code: t.code, name: t.name, calc: t.calc, rate: +t.rate || 0,
+      prev_amount: '', cur_amount: ''
+    }));
+  }
   const raw = sessionStorage.getItem('alfagr-src');
   if (raw && type) {
     try {
@@ -517,6 +543,32 @@ function wizardCanNext() {
 }
 function syncNext() { const b = $('#w-next'); if (b) b.disabled = !wizardCanNext(); }
 
+
+/* بطاقة استقطاعات المستخلص: كل نوع بنسبته، والحالي يقدر المستخدم يعدّله */
+function dedAmount(d, gross) {
+  if (d.calc === 'percent') return Math.round((+gross || 0) * (+d.rate || 0)) / 100;
+  return +d.cur_amount || 0;
+}
+function deductionCard(gross) {
+  const rows = (W.deds || []).map((d, i) => `
+    <tr>
+      <td>${esc(d.name)}</td>
+      <td class="num">${d.calc === 'percent' ? `<input type="number" step="0.01" min="0" style="width:80px" data-d="rate" data-i="${i}" value="${esc(d.rate)}"> %` : `<input type="number" step="0.01" min="0" style="width:110px" data-d="cur_amount" data-i="${i}" value="${esc(d.cur_amount)}">`}</td>
+      <td class="num">${d.calc === 'percent' ? `<input type="number" step="0.01" min="0" style="width:120px" data-d="cur_amount" data-i="${i}" value="${esc(d.cur_amount === '' ? dedAmount(d, gross) : d.cur_amount)}">` : '—'}</td>
+      <td class="num"><input type="number" step="0.01" min="0" style="width:120px" data-d="prev_amount" data-i="${i}" value="${esc(d.prev_amount)}"></td>
+    </tr>`).join('');
+  const curTotal = (W.deds || []).reduce((s, d) => s + (+(d.cur_amount === '' ? dedAmount(d, gross) : d.cur_amount) || 0), 0);
+  return `<div class="card pad" style="margin-top:12px">
+    <div class="section-title" style="margin-top:0">الاستقطاعات</div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>النوع</th><th>النسبة</th><th>المبلغ الحالي</th><th>السابق</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="4">لا توجد أنواع استقطاعات معرّفة — تُعرَّف من الإعدادات</td></tr>'}</tbody>
+    </table></div>
+    <div class="btn-row" style="margin-top:8px">
+      <span class="tag">إجمالي الاستقطاعات: <b>${bdi(fmt(curTotal))}</b></span>
+      <span class="tag" style="margin-inline-start:auto">صافي المستحق: <b>${bdi(fmt((+gross || 0) - curTotal))}</b></span>
+    </div></div>`;
+}
 function renderWizard() {
   saveDraft();
   const types = availableDocTypes();
@@ -585,7 +637,8 @@ function renderWizard() {
       <div class="btn-row">
         <button class="btn soft" id="addline">${ico.plus} إضافة بند</button>
         ${total != null ? `<span class="tag" style="margin-inline-start:auto">الإجمالي: <b>${bdi(fmt(total))}</b></span>` : ''}
-      </div></div>`;
+      </div></div>
+      ${m.deductions ? deductionCard(total) : ''}`;
   } else {
     const h = W.header;
     const proj = (S.look.projects || []).find(p => String(p.id) === String(h.project_id));
@@ -641,6 +694,10 @@ function renderWizard() {
       W.lines.push(DOC_META[W.type].lines === 'jv' ? {account_code: '', debit: '', credit: ''} : {item_code: '', qty: 1, unit_price: ''});
       renderWizard();
     };
+    $$('#wizard [data-d]').forEach(el => el.onchange = () => {
+      const i = +el.dataset.i, f = el.dataset.d;
+      W.deds[i][f] = el.value; saveDraft(); renderWizard();
+    });
   }
   $('#w-back').onclick = () => { W.step--; renderWizard(); };
   const nx = $('#w-next'); if (nx) nx.onclick = () => {
@@ -662,6 +719,17 @@ async function saveWizard() {
   if (W.header.party_id) body.party_id = +W.header.party_id;
   if (m.cash) body.cash_account = W.header.cash_account;
   if (m.contra) body.contra_account = W.header.contra_account;
+  if (m.deductions && (W.deds || []).length) {
+    const gross = W.lines.reduce((s, l) => s + (+l.qty || 0) * (+l.unit_price || 0), 0);
+    body.deductions = W.deds
+      .map(d => {
+        const cur = +(d.cur_amount === '' ? dedAmount(d, gross) : d.cur_amount) || 0;
+        const prev = +d.prev_amount || 0;
+        return {type_code: d.type_code, rate: +d.rate || 0, base_amount: gross, prev_amount: prev,
+                cur_amount: cur, total_amount: prev + cur};
+      })
+      .filter(d => d.cur_amount || d.prev_amount);
+  }
   if (m.amount) body.lines.push({qty: 1, unit_price: +W.header.amount});
   else W.lines.forEach(l => {
     if (m.lines === 'jv') body.lines.push({account_code: l.account_code || (S.look.accounts || [])[0]?.code, debit: +(l.debit || 0), credit: +(l.credit || 0)});
@@ -1002,6 +1070,13 @@ function screenSettings() {
       </div>
     </div>
     <div class="card pad" style="margin-top:12px">
+      <div class="section-title" style="margin-top:0">أنواع استقطاعات المستخلصات</div>
+      <div id="ded-list"><div class="skeleton"></div></div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn soft" id="ded-add">${ico.plus} نوع جديد</button>
+      </div>
+    </div>
+    <div class="card pad" style="margin-top:12px">
       <div class="section-title" style="margin-top:0">عن النظام</div>
       <ul class="list-plain">
         <li><span>الشركة</span><b>ALFAGR Medical</b></li>
@@ -1010,6 +1085,68 @@ function screenSettings() {
       </ul>
     </div>`);
   $('#set-logout').onclick = logout;
+  loadDeductionTypes();
+}
+
+async function loadDeductionTypes() {
+  const box = $('#ded-list');
+  if (!box) return;
+  let types = [];
+  try { types = (await api('/api/deduction-types')).types || []; } catch (e) { box.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; return; }
+  S.look.deduction_types = types;
+  const canEdit = ['admin', 'finance_mgr'].includes(S.role);
+  box.innerHTML = `<div class="table-wrap"><table class="data">
+    <thead><tr><th>الكود</th><th>الاسم</th><th>النوع</th><th>النسبة</th><th>الحساب المدين</th><th></th></tr></thead>
+    <tbody>${types.map(t => `<tr>
+      <td>${bdi(t.code)}</td>
+      <td>${esc(t.name)}</td>
+      <td>${t.calc === 'percent' ? 'نسبة' : 'مبلغ ثابت'}</td>
+      <td class="num">${t.calc === 'percent' ? bdi(t.rate) + '%' : '—'}</td>
+      <td>${bdi(t.account_code || '—')} ${esc(t.account_name || '')}</td>
+      <td>${canEdit ? `<button class="btn sm ghost" data-ded="${esc(t.code)}">تعديل</button>` : ''}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+  $$('[data-ded]').forEach(b => b.onclick = () => deductionSheet(types.find(t => t.code === b.dataset.ded)));
+  const add = $('#ded-add');
+  if (add) add.onclick = () => deductionSheet(null);
+}
+
+async function deductionSheet(t) {
+  const accs = (S.look.accounts || []);
+  const accOptions = (await api('/api/accounts')).accounts || accs;
+  const sheet = document.createElement('div');
+  sheet.className = 'sheet';
+  sheet.innerHTML = `<div class="inner">
+    <div class="section-title" style="margin-top:0">${t ? 'تعديل نوع استقطاع' : 'نوع استقطاع جديد'}</div>
+    <label class="field"><span>الكود *</span><input name="code" value="${esc(t?.code || '')}" ${t ? 'disabled' : ''}></label>
+    <label class="field"><span>الاسم *</span><input name="name" value="${esc(t?.name || '')}"></label>
+    <div class="field-row">
+      <label class="field"><span>الطريقة</span><select name="calc">
+        <option value="percent" ${t?.calc === 'percent' ? 'selected' : ''}>نسبة من قيمة الأعمال</option>
+        <option value="fixed" ${t?.calc === 'fixed' ? 'selected' : ''}>مبلغ ثابت</option></select></label>
+      <label class="field"><span>النسبة %</span><input type="number" step="0.01" min="0" name="rate" value="${esc(t?.rate ?? 0)}"></label>
+    </div>
+    <label class="field"><span>الحساب المدين</span><select name="account_code">
+      <option value="">— بدون —</option>
+      ${accOptions.filter(a => a.is_postable).map(a => `<option value="${esc(a.code)}" ${t?.account_code === a.code ? 'selected' : ''}>${esc(a.code)} — ${esc(a.name)}</option>`).join('')}
+    </select></label>
+    <label class="field"><span>الترتيب</span><input type="number" name="sort_order" value="${esc(t?.sort_order ?? 10)}"></label>
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn" id="ded-save">حفظ</button>
+      <button class="btn ghost" id="ded-cancel">إلغاء</button>
+    </div></div>`;
+  document.body.appendChild(sheet);
+  sheet.querySelector('#ded-cancel').onclick = () => sheet.remove();
+  sheet.querySelector('#ded-save').onclick = async () => {
+    const g = n => sheet.querySelector(`[name=${n}]`).value;
+    try {
+      await api('/api/deduction-types', {method: 'POST', body: {
+        code: g('code').trim().toUpperCase(), name: g('name').trim(), calc: g('calc'),
+        rate: +g('rate') || 0, account_code: g('account_code') || null,
+        sort_order: +g('sort_order') || 0, is_active: true
+      }});
+      sheet.remove(); toast('تم الحفظ'); loadDeductionTypes();
+    } catch (e) { toast(e.message, 'err'); }
+  };
 }
 
 /* ============================================================
@@ -1020,6 +1157,7 @@ async function boot() {
   try {
     S.look = await api('/api/lookups');
     try { S.look.warehouses = await api('/warehouses'); } catch (e) { S.look.warehouses = []; }
+    try { S.look.deduction_types = (await api('/api/deduction-types')).types || []; } catch (e) { S.look.deduction_types = []; }
     S.role = S.look.role;
     S.me = {username: sessionStorage.getItem('alfagr-user') || ''};
     if (!S.me.username) {

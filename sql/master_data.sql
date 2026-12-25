@@ -41,3 +41,102 @@ FROM unnest(string_to_array(
 ON CONFLICT DO NOTHING;
 
 COMMIT;
+
+-- ============================================================
+-- استقطاعات المستخلصات (IPC): أنواع قابلة للتعريف من الشاشة
+-- ============================================================
+BEGIN;
+
+INSERT INTO account(code, name, parent_code) VALUES
+  ('215',  'استقطاعات مستخلصات لدى العملاء', '21'),
+  ('21501','خصم وإضافة', '215'),
+  ('21502','تأمين محجوز', '215'),
+  ('21503','تأمين جدية أعمال', '215'),
+  ('21504','تأمينات اجتماعية', '215'),
+  ('21505','اتحاد مقاولي التشييد والبناء', '215'),
+  ('21506','اشتراكات عمالة', '215'),
+  ('21507','دمغات نقابة مهندسين', '215'),
+  ('21508','خصومات موقع', '215'),
+  ('21509','رسوم', '215'),
+  ('61205','فروق تقريب', '612')
+ON CONFLICT (code) DO NOTHING;
+
+UPDATE account SET is_postable = false WHERE code = '215';
+
+CREATE TABLE IF NOT EXISTS deduction_type (
+  code         text PRIMARY KEY,
+  name         text NOT NULL,
+  calc         text NOT NULL DEFAULT 'percent' CHECK (calc IN ('percent','fixed')),
+  rate         numeric(9,4) NOT NULL DEFAULT 0,
+  account_code text REFERENCES account(code),
+  sort_order   int NOT NULL DEFAULT 0,
+  is_active    boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE IF NOT EXISTS document_deduction (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  document_id  bigint NOT NULL REFERENCES document(id) ON DELETE CASCADE,
+  type_code    text NOT NULL REFERENCES deduction_type(code),
+  rate         numeric(9,4) NOT NULL DEFAULT 0,
+  base_amount  numeric(18,2) NOT NULL DEFAULT 0,
+  prev_amount  numeric(18,2) NOT NULL DEFAULT 0,
+  cur_amount   numeric(18,2) NOT NULL DEFAULT 0,
+  total_amount numeric(18,2) NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS document_deduction_doc_idx ON document_deduction(document_id);
+
+INSERT INTO deduction_type(code, name, calc, rate, account_code, sort_order) VALUES
+  ('DP_TAX',    'ضرائب خصم وإضافة',              'percent', 1,    '21501', 1),
+  ('RETENTION', 'تأمين محجوز',                    'percent', 10,   '12202', 2),
+  ('BID_BOND',  'تأمين جدية أعمال',               'percent', 5,    '21503', 3),
+  ('SOCIAL_INS','تأمينات اجتماعية',               'percent', 3.65, '21504', 4),
+  ('UNION',     'اتحاد مقاولي التشييد والبناء',   'fixed',   0,    '21505', 5),
+  ('LABOR',     'اشتراكات عمالة',                 'percent', 0.45, '21506', 6),
+  ('ENG_STAMP', 'دمغات نقابة مهندسين',            'percent', 0.3,  '21507', 7),
+  ('SITE_DISC', 'خصومات موقع',                    'fixed',   0,    '21508', 8),
+  ('FEES',      'رسوم',                           'fixed',   0,    '21509', 9)
+ON CONFLICT (code) DO NOTHING;
+
+-- ترحيل المستخلص: كل استقطاع مدين على حسابه، والصافي على حساب العميل.
+-- المستندات بلا استقطاعات تبقى على السلوك القديم (المحتجز من نسبة المشروع).
+CREATE OR REPLACE FUNCTION post_ipc(p_doc bigint) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE e bigint := open_entry(p_doc, ARRAY['IPC','FINAL_IPC']); d document; p project;
+  gross numeric; vat numeric; ret numeric; ded numeric; r numeric; dd record;
+BEGIN
+  SELECT * INTO d FROM document WHERE id=p_doc;
+  SELECT * INTO p FROM project WHERE id=d.project_id;
+  IF p.vat_regime IS DISTINCT FROM 'standard_14' THEN RAISE EXCEPTION 'النظام الضريبي غير مدعوم بعد'; END IF;
+  SELECT rate INTO r FROM tax_code WHERE code='VAT_OUT' AND valid_from<=d.doc_date
+    ORDER BY valid_from DESC LIMIT 1;
+  SELECT round(sum(qty*unit_price)*d.fx_rate,2) INTO gross FROM document_line WHERE document_id=p_doc;
+  IF r IS NULL OR gross IS NULL THEN RAISE EXCEPTION 'لا توجد بنود أو نسبة ضريبة'; END IF;
+  vat := round(gross*r,2);
+
+  IF NOT EXISTS (SELECT 1 FROM document_deduction WHERE document_id=p_doc) THEN
+    ret := round(gross*p.retention_pct/100,2);
+    PERFORM add_line(e,'12201',gross+vat-ret,0,p.id,NULL,p.client_id);
+    PERFORM add_line(e,'12202',ret,0,p.id,NULL,p.client_id);
+  ELSE
+    SELECT coalesce(sum(cur_amount),0) INTO ded FROM document_deduction WHERE document_id=p_doc;
+    PERFORM add_line(e,'12201',gross+vat-ded,0,p.id,NULL,p.client_id);
+    FOR dd IN SELECT dt.account_code, dd2.cur_amount
+              FROM document_deduction dd2 JOIN deduction_type dt ON dt.code=dd2.type_code
+              WHERE dd2.document_id=p_doc AND dd2.cur_amount <> 0 LOOP
+      PERFORM add_line(e, dd.account_code, dd.cur_amount, 0, p.id, NULL, p.client_id);
+    END LOOP;
+  END IF;
+
+  PERFORM add_line(e,'41101',0,gross,p.id);
+  PERFORM add_line(e,'21301',0,vat,p.id);
+  PERFORM close_entry(e,p_doc);
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE ON deduction_type, document_deduction TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE document_deduction_id_seq TO erp_api';
+  END IF;
+END $$;
+
+COMMIT;

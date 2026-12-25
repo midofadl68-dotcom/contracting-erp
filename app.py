@@ -140,6 +140,14 @@ class Line(BaseModel):
     credit: Decimal = Field(default=Decimal(0), ge=0)
     party_id: int | None = None
 
+class Deduction(BaseModel):
+    type_code: str
+    rate: Decimal = Field(default=Decimal(0))
+    base_amount: Decimal = Field(default=Decimal(0))
+    prev_amount: Decimal = Field(default=Decimal(0))
+    cur_amount: Decimal = Field(default=Decimal(0))
+    total_amount: Decimal = Field(default=Decimal(0))
+
 class Doc(BaseModel):
     doc_type: str
     doc_no: str
@@ -152,18 +160,21 @@ class Doc(BaseModel):
     contra_account: str | None = None
     settle_doc_id: int | None = None
     lines: list[Line] = Field(min_length=1)
+    deductions: list[Deduction] = Field(default_factory=list)
 
 @app.post("/documents", status_code=201)
 def create_document(d: Doc, s=Session):
     db, user = s
     require_perm(db, user, d.doc_type, "create")
-    head = d.model_dump(exclude={"lines"})
+    head = d.model_dump(exclude={"lines", "deductions"})
     def insert(table, row):
         sql = f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join(['%s'] * len(row))}) RETURNING id"
         return db.execute(sql, list(row.values())).fetchone()["id"]   # أسماء الأعمدة من النموذج فقط
     doc_id = insert("document", head)
     for line in d.lines:
         insert("document_line", {"document_id": doc_id, **line.model_dump()})
+    for ded in d.deductions:
+        insert("document_deduction", {"document_id": doc_id, **ded.model_dump()})
     return {"id": doc_id}
 
 @app.post("/documents/{doc_id}/approve")
@@ -387,8 +398,17 @@ def document_detail(doc_id: int, s=Session):
         "SELECT DISTINCT dd.id, dd.doc_no, dd.doc_type, dd.status FROM document_line dl "
         "JOIN document_line sl ON sl.source_line=dl.id JOIN document dd ON dd.id=sl.document_id "
         "WHERE dl.document_id=%s", [doc_id]).fetchall()
+    deds = db.execute(
+        "SELECT dd.id, dd.type_code, dt.name AS type_name, dt.calc, dd.rate, dd.base_amount, "
+        "  dd.prev_amount, dd.cur_amount, dd.total_amount, dt.account_code, a.name AS account_name "
+        "FROM document_deduction dd JOIN deduction_type dt ON dt.code=dd.type_code "
+        "LEFT JOIN account a ON a.code=dt.account_code "
+        "WHERE dd.document_id=%s ORDER BY dt.sort_order, dt.code", [doc_id]).fetchall()
+    gross = sum((+l["qty"] or 0) * (+l["unit_price"] or 0) for l in lines)
+    ded_total = sum(+x["cur_amount"] or 0 for x in deds)
     return {"document": d, "lines": lines, "journal": entries, "journal_lines": jlines,
-            "source_docs": source, "derived_docs": derived}
+            "source_docs": source, "derived_docs": derived,
+            "deductions": deds, "deductions_total": ded_total, "net_amount": gross - ded_total}
 
 @app.get("/api/stock/balances")
 def stock_balances(q: str = "", warehouse_id: int | None = None, s=Session):
@@ -435,6 +455,42 @@ def accounts_tree(s=Session):
     rows = db.execute(
         "SELECT code, name, parent_code, is_postable, require_project FROM account ORDER BY code").fetchall()
     return {"accounts": rows}
+
+@app.get("/api/deduction-types")
+def deduction_types(s=Session):
+    """أنواع استقطاعات المستخلصات: النسبة/المبلغ والحساب المدين."""
+    db, _ = s
+    rows = db.execute(
+        "SELECT dt.code, dt.name, dt.calc, dt.rate, dt.account_code, a.name AS account_name, "
+        "  dt.sort_order, dt.is_active FROM deduction_type dt "
+        "LEFT JOIN account a ON a.code=dt.account_code ORDER BY dt.sort_order, dt.code").fetchall()
+    return {"types": rows}
+
+class DeductionTypeIn(BaseModel):
+    code: str = Field(min_length=2, max_length=20)
+    name: str = Field(min_length=2, max_length=80)
+    calc: Literal["percent", "fixed"] = "percent"
+    rate: Decimal = Field(default=Decimal(0), ge=0)
+    account_code: str | None = None
+    sort_order: int = 0
+    is_active: bool = True
+
+@app.post("/api/deduction-types")
+def save_deduction_type(t: DeductionTypeIn, s=Session):
+    db, user = s
+    if user["role"] not in ("admin", "finance_mgr"):
+        raise HTTPException(403, "تعريف أنواع الاستقطاعات للمدير أو المدير المالي")
+    if t.account_code:
+        acc = db.execute("SELECT is_postable FROM account WHERE code=%s", [t.account_code]).fetchone()
+        if not acc or not acc["is_postable"]:
+            raise HTTPException(400, "حساب الاستقطاع غير موجود أو غير قابل للقيود")
+    db.execute(
+        "INSERT INTO deduction_type(code,name,calc,rate,account_code,sort_order,is_active) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s) "
+        "ON CONFLICT (code) DO UPDATE SET name=excluded.name, calc=excluded.calc, rate=excluded.rate, "
+        "  account_code=excluded.account_code, sort_order=excluded.sort_order, is_active=excluded.is_active",
+        [t.code.strip().upper(), t.name.strip(), t.calc, t.rate, t.account_code, t.sort_order, t.is_active])
+    return {"ok": True, "code": t.code.strip().upper()}
 
 @app.get("/api/documents")
 def documents(s=Session):
