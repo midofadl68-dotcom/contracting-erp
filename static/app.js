@@ -2529,8 +2529,11 @@ const BASIS_LABEL = {value: 'بالقيمة', qty: 'بالكمية', weight: 'ب
 
 function importForm(d) {
   const host = $('#imp-form');
+  const items = (S.look && S.look.items) || [];
   const lineRow = () => `<tr>
-    <td><input class="il-desc" placeholder="بيان الصنف" style="min-width:170px"></td>
+    <td><select class="il-item" style="min-width:150px"><option value="">— صنف حر —</option>
+      ${items.map(i => `<option value="${i.code}">${esc(i.name)}</option>`).join('')}</select></td>
+    <td><input class="il-desc" placeholder="بيان الصنف" style="min-width:150px"></td>
     <td><input class="il-uom" placeholder="متر" style="width:70px"></td>
     <td><input class="il-qty" type="number" step="0.001" min="0" inputmode="decimal" style="width:90px"></td>
     <td><input class="il-price" type="number" step="0.0001" min="0" inputmode="decimal" style="width:95px"></td>
@@ -2570,7 +2573,7 @@ function importForm(d) {
         <option value="value">بالقيمة (افتراضي)</option><option value="qty">بالكمية</option><option value="weight">بالوزن</option></select></label>
     </div>
     <div class="section-title">الأصناف</div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>البيان</th><th>الوحدة</th><th>الكمية</th>
+    <div class="table-wrap"><table class="data"><thead><tr><th>الصنف</th><th>البيان</th><th>الوحدة</th><th>الكمية</th>
       <th>سعر الوحدة بالعملة</th><th>الوزن</th><th>سعر البيع</th><th></th></tr></thead>
       <tbody id="im-lines">${lineRow()}</tbody></table></div>
     <button class="btn sm soft" id="im-addline" style="margin-top:6px">${ico.plus} صنف</button>
@@ -2592,7 +2595,15 @@ function importForm(d) {
     $$('#im-costs .ic-del').forEach(b => b.onclick = () => b.closest('tr').remove());
   };
   bind();
-  $('#im-addline').onclick = () => { $('#im-lines').insertAdjacentHTML('beforeend', lineRow()); bind(); };
+  $$('#im-lines .il-item').forEach(sel => sel.onchange = () => {
+    const tr = sel.closest('tr'), d2 = tr.querySelector('.il-desc');
+    if (!d2.value && sel.selectedOptions[0] && sel.value) d2.value = sel.selectedOptions[0].text;
+  });
+  $('#im-addline').onclick = () => { $('#im-lines').insertAdjacentHTML('beforeend', lineRow()); bind();
+    $$('#im-lines .il-item').forEach(sel => sel.onchange = () => {
+      const tr = sel.closest('tr'), d2 = tr.querySelector('.il-desc');
+      if (!d2.value && sel.selectedOptions[0] && sel.value) d2.value = sel.selectedOptions[0].text;
+    }); };
   $('#im-addcost').onclick = () => { $('#im-costs').insertAdjacentHTML('beforeend', costRow(d.cost_types || [])); bind(); };
   $('#im-cancel').onclick = () => { host.innerHTML = ''; };
   $('#im-newtype').onclick = async () => {
@@ -2606,7 +2617,10 @@ function importForm(d) {
   };
   $('#im-save').onclick = async () => {
     const lines = $$('#im-lines tr').map(tr => ({
-      description: tr.querySelector('.il-desc').value.trim(),
+      item_code: tr.querySelector('.il-item') ? (tr.querySelector('.il-item').value || null) : null,
+      description: tr.querySelector('.il-desc').value.trim()
+        || (tr.querySelector('.il-item') && tr.querySelector('.il-item').selectedOptions[0]
+            ? tr.querySelector('.il-item').selectedOptions[0].text : ''),
       uom: tr.querySelector('.il-uom').value.trim() || null,
       qty: Number(tr.querySelector('.il-qty').value || 0),
       unit_price_fx: Number(tr.querySelector('.il-price').value || 0),
