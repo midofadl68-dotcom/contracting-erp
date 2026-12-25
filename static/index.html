@@ -304,7 +304,7 @@ async function docDetail(id){
   const lines=(d.lines||[]).map(l=>`<tr><td>${esc(l.item_code||l.account_code||'—')}${l.item_name?' — '+esc(l.item_name):''}</td>
      <td class="num">${l.qty!=null?bdi(l.qty):''}</td><td class="num">${l.unit_price!=null?bdi(l.unit_price):''}</td>
      <td class="num">${l.debit?bdi(l.debit):''}</td><td class="num">${l.credit?bdi(l.credit):''}</td></tr>`).join('');
-  const je=(d.journal||[]).map(e=>`<div class="sub">قيد #${e.id} — ${bdi(e.entry_date)} — ${esc(e.status)}${e.posted_by?' • رحّله: '+esc(e.posted_by):''}${e.posted_at?' • '+esc(String(e.posted_at).slice(0,16)):''}</div>`).join('');
+  const je=(d.journal||[]).map(e=>`<div class="sub">قيد #${e.id} — ${bdi(e.entry_date)} — ${esc(e.status)}${e.posted_by?' • رحّله: '+esc(e.posted_by):''}${e.posted_at?' • '+esc(String(e.posted_at).replace('T',' ').slice(0,16)):''}</div>`).join('');
   const jl=(d.journal_lines||[]).map(l=>`<tr><td>${bdi(l.account_code)} — ${esc(l.account_name||'')}</td><td class="num">${bdi(l.debit)}</td><td class="num">${bdi(l.credit)}</td></tr>`).join('');
   $('#doc-detail').innerHTML=`<h3>${esc(DOC_LABEL[x.doc_type]||x.doc_type)} — ${bdi(x.doc_no)}</h3>
     <div class="sub">${esc(x.project_name||'بدون مشروع')}${x.party_name?' • '+esc(x.party_name):''} • ${bdi(x.doc_date)} • ${esc(DOC_STATUS[x.status]||x.status)}</div>
@@ -338,7 +338,7 @@ function toCsv(rows){
 async function rpLoad(){
   const periods=await api('/reports/periods');
   const sel=$('#rp-period');
-  sel.innerHTML='<option value="">— حسب التواريخ —</option>'+periods.map(p=>`<option value="${p.id}">${p.start_date} → ${p.end_date}</option>`).join('');
+  sel.innerHTML='<option value="">— حسب التواريخ —</option>'+periods.map(p=>`<option value="${p.id}">من ${p.start_date} إلى ${p.end_date}</option>`).join('');
   const today=new Date().toLocaleDateString('en-CA');
   const cur=periods.find(x=>x.start_date<=today&&x.end_date>=today)||periods[0];
   if(cur)sel.value=String(cur.id);
