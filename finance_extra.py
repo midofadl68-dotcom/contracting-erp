@@ -135,11 +135,14 @@ def install(app):
                 paid = sum(a.get(c, (0, 0))[0] for c in pay)
                 inputs = sum(a.get(c, (0, 0))[0] for c in off)
                 recovered = sum(a.get(c, (0, 0))[1] for c in off)
-                if outputs or paid or inputs or recovered:
+                moved = bool(outputs or paid or inputs or recovered)
+                if moved:
                     any_data = True
                 balance += outputs - paid - inputs + recovered
                 due = _due_date(pe, rule)
-                if abs(balance) < 0.005:
+                if not moved and abs(balance) < 0.005:
+                    status = "none"
+                elif abs(balance) < 0.005:
                     status = "settled"
                 elif today > due:
                     status = "late"

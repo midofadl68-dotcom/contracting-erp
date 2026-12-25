@@ -1642,7 +1642,7 @@ async function screenAccounts() {
    الضرائب
    ============================================================ */
 const taxState = {year: new Date().getFullYear(), open: null, lines: null};
-const TAX_ST = {settled: ['posted', 'مسدد'], due: ['approved', 'مستحق'], late: ['draft', 'متأخر']};
+const TAX_ST = {settled: ['posted', 'مسدد'], due: ['approved', 'مستحق'], late: ['draft', 'متأخر'], none: ['muted', 'لا حركة']};
 const taxChip = st => { const [c, l] = TAX_ST[st] || ['muted', st]; return `<span class="chip ${c}">${l}</span>`; };
 const mLabel = v => { const [y, m] = String(v).split('-'); return `${m}/${y}`; };
 
