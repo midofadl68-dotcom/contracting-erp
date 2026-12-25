@@ -651,6 +651,27 @@ def install(app):
         db.execute("DELETE FROM site_store_doc WHERE id=%s", [store_id])
         return {"ok": True}
 
+    # ================= وسم بيانات الاختبار كملغاة =================
+    class VoidIn(BaseModel):
+        documents: list[int] = Field(default_factory=list)
+        parties: list[int] = Field(default_factory=list)
+        reason: str = Field(default="بيانات اختبار", max_length=300)
+        undo: bool = False
+
+    @app.put("/api/admin/void")
+    def void_records(body: VoidIn, s=Session):
+        db, user = s
+        if user["role"] != "admin":
+            raise HTTPException(403, "وسم الإلغاء لمدير النظام فقط")
+        flag = not body.undo
+        for did in body.documents:
+            db.execute("UPDATE document SET is_void=%s, void_reason=%s WHERE id=%s",
+                       [flag, None if not flag else body.reason, did])
+        for pid in body.parties:
+            db.execute("UPDATE party SET is_void=%s WHERE id=%s", [flag, pid])
+        return {"ok": True, "documents": len(body.documents), "parties": len(body.parties),
+                "voided": flag}
+
     # ================= المبيعات والعملاء =================
     @app.get("/api/customers")
     def customers(s=Session):
@@ -674,7 +695,7 @@ def install(app):
             "     WHERE l.party_id=p.id AND l.account_code LIKE '122%') AS last_move, "
             "  (SELECT count(*) FROM project pr WHERE pr.client_id=p.id) AS projects, "
             "  (SELECT coalesce(sum(pr.contract_value),0) FROM project pr WHERE pr.client_id=p.id) AS contract_value "
-            "FROM party p WHERE p.kind='client' ORDER BY p.name").fetchall()
+            "FROM party p WHERE p.kind='client' AND NOT p.is_void ORDER BY p.name").fetchall()
         totals = {"balance": sum(float(r["balance"]) for r in rows),
                   "invoiced": sum(float(r["invoiced"]) for r in rows),
                   "collected": sum(float(r["collected"]) for r in rows)}
@@ -722,7 +743,7 @@ def install(app):
             "  (SELECT coalesce(sum(qty*unit_price),0) FROM document_line WHERE document_id=d.id) AS gross, "
             "  (SELECT coalesce(sum(cur_amount),0) FROM document_deduction WHERE document_id=d.id) AS deductions "
             "FROM document d LEFT JOIN project p ON p.id=d.project_id LEFT JOIN party pt ON pt.id=d.party_id "
-            "WHERE d.doc_type IN ('IPC','FINAL_IPC','VARIATION','PRICE_DIFF') "
+            "WHERE d.doc_type IN ('IPC','FINAL_IPC','VARIATION','PRICE_DIFF') AND NOT d.is_void "
             "  AND d.doc_date BETWEEN %s AND %s ORDER BY d.doc_date DESC, d.id DESC LIMIT 300",
             [start, end]).fetchall()
         return {"invoices": rows, "date_from": start, "date_to": end,

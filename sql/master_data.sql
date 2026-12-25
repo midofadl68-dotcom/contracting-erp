@@ -530,4 +530,15 @@ BEGIN
   END IF;
 END $$;
 
+
+-- ============================================================
+-- إخفاء بيانات الاختبار: وسم مستندات وأطراف «ملغى/أرشيفي» (2026-12-25)
+-- لا يُحذف أي سجل مرحّل — القيود العكسية هي أثر التدقيق.
+-- ============================================================
+ALTER TABLE document ADD COLUMN IF NOT EXISTS is_void boolean NOT NULL DEFAULT false;
+ALTER TABLE document ADD COLUMN IF NOT EXISTS void_reason text;
+ALTER TABLE party    ADD COLUMN IF NOT EXISTS is_void boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS document_void_idx ON document(is_void);
+CREATE INDEX IF NOT EXISTS party_void_idx ON party(is_void);
+
 COMMIT;

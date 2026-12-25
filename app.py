@@ -374,7 +374,7 @@ def document_detail(doc_id: int, s=Session):
     """تفاصيل مستند: الرأس والبنود ومن أنشأه/اعتمده/رحّله والقيد المحاسبي الناتج."""
     db, user = s
     d = db.execute(
-        "SELECT d.*, p.name AS project_name, p.ipc_vat_inclusive AS project_vat_inclusive, "
+        "SELECT d.*, d.is_void, d.void_reason, p.name AS project_name, p.ipc_vat_inclusive AS project_vat_inclusive, "
         "  pt.name AS party_name, u.username AS created_by_name "
         "FROM document d LEFT JOIN project p ON p.id=d.project_id "
         "LEFT JOIN party pt ON pt.id=d.party_id LEFT JOIN app_user u ON u.id=d.created_by "
@@ -684,7 +684,7 @@ def documents(s=Session):
     db, user = s
     sees_all = user["role"] in ("admin", "finance_mgr")
     rows = db.execute(
-        "SELECT d.id, d.doc_type, d.doc_no, d.doc_date, d.status, "
+        "SELECT d.id, d.doc_type, d.doc_no, d.doc_date, d.status, d.is_void, "
         "  p.name AS project, pt.name AS party, "
         "  (SELECT coalesce(sum(qty*unit_price),0) FROM document_line WHERE document_id=d.id) AS total, "
         "  (SELECT sd.doc_no FROM document_line dl JOIN document_line sl ON sl.id=dl.source_line "
@@ -694,7 +694,7 @@ def documents(s=Session):
         "  u.username AS created_by "
         "FROM document d LEFT JOIN project p ON p.id=d.project_id "
         "LEFT JOIN party pt ON pt.id=d.party_id LEFT JOIN app_user u ON u.id=d.created_by "
-        "WHERE (%s OR d.created_by=%s) ORDER BY d.id DESC LIMIT 100",
+        "WHERE (%s OR d.created_by=%s) AND NOT d.is_void ORDER BY d.id DESC LIMIT 100",
         [sees_all, user["id"]]).fetchall()
     summary = db.execute(
         "SELECT (SELECT count(*) FROM project) AS projects, "
