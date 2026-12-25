@@ -591,7 +591,15 @@ function renderWizard() {
     };
   }
   $('#w-back').onclick = () => { W.step--; renderWizard(); };
-  const nx = $('#w-next'); if (nx) nx.onclick = () => { W.step++; renderWizard(); };
+  const nx = $('#w-next'); if (nx) nx.onclick = () => {
+    if (W.step === 3) {
+      const jv = DOC_META[W.type].lines === 'jv';
+      const keep = W.lines.filter(l => jv ? ((+l.debit > 0) || (+l.credit > 0)) : ((+l.qty > 0) && (+l.unit_price > 0)));
+      if (!keep.length) { toast('أضف بنداً واحداً على الأقل بقيمة أكبر من صفر'); return; }
+      W.lines = keep;
+    }
+    W.step++; renderWizard();
+  };
   const sv = $('#w-save'); if (sv) sv.onclick = () => saveWizard();
 }
 
