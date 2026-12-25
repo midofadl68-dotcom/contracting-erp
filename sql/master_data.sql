@@ -140,3 +140,29 @@ BEGIN
 END $$;
 
 COMMIT;
+
+-- ============================================================
+-- صلاحيات الأدوار المالية على المستندات (كانت admin فقط)
+-- المدير المالي: إنشاء واعتماد وترحيل — المحاسب: إنشاء وترحيل (لا يعتمد)
+-- ============================================================
+BEGIN;
+INSERT INTO role_permission(role, doc_type, action)
+SELECT 'finance_mgr', d, a
+FROM unnest(string_to_array(
+       'IPC FINAL_IPC VARIATION PRICE_DIFF TASHWIN TASHWIN_REC SUP_INV JV RECEIPT PAYMENT '
+       'PR PO GRN ISSUE MFG_CONVERT MFG_RECEIPT CONTRACT',' ')) AS d,
+     unnest(ARRAY['create','approve','post']) AS a
+ON CONFLICT DO NOTHING;
+
+INSERT INTO role_permission(role, doc_type, action)
+SELECT 'accountant', d, a
+FROM unnest(string_to_array(
+       'IPC FINAL_IPC VARIATION PRICE_DIFF TASHWIN TASHWIN_REC SUP_INV JV RECEIPT PAYMENT '
+       'PR PO GRN ISSUE MFG_CONVERT MFG_RECEIPT CONTRACT',' ')) AS d,
+     unnest(ARRAY['create','post']) AS a
+ON CONFLICT DO NOTHING;
+
+-- حساب فروق التقريب (الكود 61205 مستخدم باسم آخر)
+INSERT INTO account(code, name, parent_code) VALUES ('61206','فروق تقريب','612')
+ON CONFLICT (code) DO NOTHING;
+COMMIT;
