@@ -650,3 +650,79 @@ def install(app):
             raise HTTPException(403, "حذف محضر التشوين للمدير فقط")
         db.execute("DELETE FROM site_store_doc WHERE id=%s", [store_id])
         return {"ok": True}
+
+    # ================= المبيعات والعملاء =================
+    @app.get("/api/customers")
+    def customers(s=Session):
+        db, user = s
+        require_finance(user)
+        rows = db.execute(
+            "SELECT p.id, p.name, p.phone, p.tax_id, "
+            "  coalesce((SELECT sum(l.debit - l.credit) FROM journal_line l "
+            "     JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "     WHERE l.party_id=p.id AND l.account_code LIKE '122%'), 0) AS balance, "
+            "  coalesce((SELECT sum(l.credit - l.debit) FROM journal_line l "
+            "     JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "     WHERE l.party_id=p.id AND l.account_code LIKE '411%'), 0) AS invoiced, "
+            "  coalesce((SELECT sum(l.credit) FROM journal_line l "
+            "     JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "     WHERE l.party_id=p.id AND l.account_code LIKE '122%'), 0) AS collected, "
+            "  (SELECT max(e.entry_date) FROM journal_line l "
+            "     JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "     WHERE l.party_id=p.id AND l.account_code LIKE '122%') AS last_move, "
+            "  (SELECT count(*) FROM project pr WHERE pr.client_id=p.id) AS projects, "
+            "  (SELECT coalesce(sum(pr.contract_value),0) FROM project pr WHERE pr.client_id=p.id) AS contract_value "
+            "FROM party p WHERE p.kind='client' ORDER BY p.name").fetchall()
+        totals = {"balance": sum(float(r["balance"]) for r in rows),
+                  "invoiced": sum(float(r["invoiced"]) for r in rows),
+                  "collected": sum(float(r["collected"]) for r in rows)}
+        return {"customers": rows, "totals": totals}
+
+    @app.get("/api/customer-statement")
+    def customer_statement(party_id: int, date_from: date, date_to: date, s=Session):
+        db, user = s
+        require_finance(user)
+        party = db.execute("SELECT id, name, phone, tax_id FROM party WHERE id=%s", [party_id]).fetchone()
+        if not party:
+            raise HTTPException(404, "العميل غير موجود")
+        opening = db.execute(
+            "SELECT coalesce(sum(l.debit - l.credit),0) AS v FROM journal_line l "
+            "JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "WHERE l.party_id=%s AND l.account_code LIKE '122%%' AND e.entry_date < %s",
+            [party_id, date_from]).fetchone()["v"]
+        lines = db.execute(
+            "SELECT e.id AS entry_id, e.entry_date, l.account_code, a.name AS account_name, "
+            "  l.debit, l.credit, d.doc_no, d.id AS document_id, d.doc_type, pj.name AS project_name "
+            "FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "JOIN account a ON a.code=l.account_code "
+            "LEFT JOIN document d ON d.id=e.document_id LEFT JOIN project pj ON pj.id=l.project_id "
+            "WHERE l.party_id=%s AND l.account_code LIKE '122%%' AND e.entry_date BETWEEN %s AND %s "
+            "ORDER BY e.entry_date, e.id, l.id", [party_id, date_from, date_to]).fetchall()
+        bal = float(opening)
+        out = []
+        for l in lines:
+            bal += float(l["debit"]) - float(l["credit"])
+            out.append({**l, "running": bal})
+        return {"party": party, "opening": float(opening), "lines": out, "closing": bal,
+                "period_debit": sum(float(l["debit"]) for l in lines),
+                "period_credit": sum(float(l["credit"]) for l in lines)}
+
+    @app.get("/api/sales-invoices")
+    def sales_invoices(date_from: date | None = None, date_to: date | None = None, s=Session):
+        db, user = s
+        require_finance(user)
+        year = date.today().year
+        start = date_from or date(year, 1, 1)
+        end = date_to or date(year, 12, 31)
+        rows = db.execute(
+            "SELECT d.id, d.doc_no, d.doc_type, d.doc_date, d.status, p.name AS project_name, "
+            "  pt.name AS party_name, "
+            "  (SELECT coalesce(sum(qty*unit_price),0) FROM document_line WHERE document_id=d.id) AS gross, "
+            "  (SELECT coalesce(sum(cur_amount),0) FROM document_deduction WHERE document_id=d.id) AS deductions "
+            "FROM document d LEFT JOIN project p ON p.id=d.project_id LEFT JOIN party pt ON pt.id=d.party_id "
+            "WHERE d.doc_type IN ('IPC','FINAL_IPC','VARIATION','PRICE_DIFF') "
+            "  AND d.doc_date BETWEEN %s AND %s ORDER BY d.doc_date DESC, d.id DESC LIMIT 300",
+            [start, end]).fetchall()
+        return {"invoices": rows, "date_from": start, "date_to": end,
+                "totals": {"gross": sum(float(r["gross"]) for r in rows),
+                           "deductions": sum(float(r["deductions"]) for r in rows)}}

@@ -137,6 +137,7 @@ const NAV = [
   {hash: '#/tax', key: 'tax', label: 'الضرائب', icon: ico.cash},
   {hash: '#/treasury', key: 'treasury', label: 'الخزينة', icon: ico.trend},
   {hash: '#/accounting', key: 'accounting', label: 'المحاسبة', icon: ico.clock},
+  {hash: '#/sales', key: 'sales', label: 'المبيعات', icon: ico.trend},
   {hash: '#/reports', key: 'reports', label: 'التقارير', icon: ico.reports},
   {hash: '#/master/parties', key: 'master', label: 'البيانات الأساسية', icon: ico.master},
   {hash: '#/settings', key: 'settings', label: 'الإعدادات', icon: ico.settings}
@@ -189,6 +190,7 @@ function route() {
     if (a === 'tax') return screenTax(b || 'VAT');
     if (a === 'treasury') return screenTreasury(b || 'cashflow');
     if (a === 'accounting') return screenAccounting(b || 'journal');
+    if (a === 'sales') return screenSales();
     if (a === 'reports') return screenReports();
     if (a === 'users') return screenUsers();
     if (a === 'settings') return screenSettings();
@@ -2274,4 +2276,80 @@ async function printTashwin(id) {
       <button class="btn ghost" onclick="this.closest('.print-sheet').remove()">إغلاق</button>
     </div>`;
   document.body.appendChild(host);
+}
+
+/* ============================================================
+   المبيعات والعملاء
+   ============================================================ */
+const salesState = {party: null, from: today().slice(0, 4) + '-01-01', to: today()};
+
+async function screenSales() {
+  const d = await api('/api/customers');
+  const inv = await api(`/api/sales-invoices?date_from=${salesState.from}&date_to=${salesState.to}`);
+  const t = d.totals || {};
+  shell('sales', `<div class="title">المبيعات والعملاء <small>أرصدة العملاء والمستخلصات المفوترة</small></div>`,
+    `<div class="kpis">
+      ${kpi('المستحق على العملاء', bdi(fmt(t.balance)), 'رصيد 122 بعد التحصيل', ico.cash, t.balance > 0 ? 'warn' : '')}
+      ${kpi('إجمالي المفوتر', bdi(fmt(t.invoiced)), 'إيراد مستخلصات مرحّل', ico.trend)}
+      ${kpi('المحصَّل', bdi(fmt(t.collected)), 'من العملاء', ico.check, 'ok')}
+    </div>
+    <div class="section-title">العملاء</div>
+    <div class="card table-wrap" style="margin-bottom:12px"><table class="data docs-table">
+      <thead><tr><th>العميل</th><th class="hide-sm">الهاتف</th><th>المستحق</th><th>المفوتر</th>
+        <th class="hide-sm">المحصَّل</th><th class="hide-sm">آخر حركة</th><th class="hide-sm">مشروعات</th></tr></thead>
+      <tbody>${(d.customers || []).map(c => `<tr class="cus-row" data-id="${c.id}" style="cursor:pointer">
+        <td>${esc(c.name)}</td>
+        <td class="hide-sm">${bdi(c.phone || '—')}</td>
+        <td class="num"><b>${bdi(fmt(c.balance))}</b></td>
+        <td class="num">${bdi(fmt(c.invoiced))}</td>
+        <td class="num hide-sm">${bdi(fmt(c.collected))}</td>
+        <td class="hide-sm">${bdi(fmtDate(c.last_move))}</td>
+        <td class="hide-sm">${c.projects}</td>
+      </tr>`).join('')}</tbody></table></div>
+    <div id="cus-stmt"></div>
+    <div class="section-title">فواتير البيع (المستخلصات) ${bdi(salesState.from)} → ${bdi(salesState.to)}</div>
+    ${(inv.invoices || []).length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>التاريخ</th><th>المستند</th><th class="hide-sm">المشروع</th><th class="hide-sm">العميل</th>
+        <th>الإجمالي</th><th>الاستقطاعات</th><th>الحالة</th></tr></thead>
+      <tbody>${inv.invoices.map(x => `<tr>
+        <td>${bdi(fmtDate(x.doc_date))}</td>
+        <td><a href="#/documents/${x.id}">${bdi(x.doc_no)}</a> <span class="tag">${esc(DOC_LABEL[x.doc_type] || x.doc_type)}</span></td>
+        <td class="hide-sm">${esc(x.project_name || '—')}</td>
+        <td class="hide-sm">${esc(x.party_name || '—')}</td>
+        <td class="num">${bdi(fmt(x.gross))}</td>
+        <td class="num">${bdi(fmt(x.deductions))}</td>
+        <td>${chip(x.status)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="4">الإجمالي</td><td class="num">${bdi(fmt(inv.totals.gross))}</td>
+        <td class="num">${bdi(fmt(inv.totals.deductions))}</td><td></td></tr></tfoot>
+    </table></div>` : emptyState('لا توجد فواتير في الفترة', 'المستخلصات تظهر بعد إنشائها')}`);
+  $$('.cus-row').forEach(tr => tr.onclick = () => customerStatement(+tr.dataset.id));
+}
+
+async function customerStatement(partyId) {
+  const host = $('#cus-stmt');
+  host.innerHTML = `<div class="card pad"><div class="skeleton"></div></div>`;
+  const d = await api(`/api/customer-statement?party_id=${partyId}&date_from=${salesState.from}&date_to=${salesState.to}`);
+  const lines = d.lines || [];
+  host.innerHTML = `<div class="card pad">
+    <div class="section-title" style="margin-top:0">كشف حساب ${esc(d.party.name)}</div>
+    <div class="btn-row" style="margin-bottom:8px">
+      <span class="tag">افتتاحي: <b>${bdi(fmt(d.opening))}</b></span>
+      <span class="tag">مدين: <b>${bdi(fmt(d.period_debit))}</b></span>
+      <span class="tag">دائن: <b>${bdi(fmt(d.period_credit))}</b></span>
+      <span class="tag">ختامي: <b>${bdi(fmt(d.closing))}</b></span>
+    </div>
+    ${lines.length ? `<div class="table-wrap"><table class="data">
+      <thead><tr><th>التاريخ</th><th>المستند</th><th class="hide-sm">الحساب</th><th class="hide-sm">المشروع</th>
+        <th>مدين</th><th>دائن</th><th>الرصيد</th></tr></thead>
+      <tbody>${lines.map(l => `<tr>
+        <td>${bdi(fmtDate(l.entry_date))}</td>
+        <td>${l.document_id ? `<a href="#/documents/${l.document_id}">${bdi(l.doc_no || '—')}</a>` : '#' + l.entry_id}</td>
+        <td class="hide-sm">${bdi(l.account_code)}</td>
+        <td class="hide-sm">${esc(l.project_name || '—')}</td>
+        <td class="num">${+l.debit ? bdi(fmt(l.debit)) : '—'}</td>
+        <td class="num">${+l.credit ? bdi(fmt(l.credit)) : '—'}</td>
+        <td class="num"><b>${bdi(fmt(l.running))}</b></td></tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد حركات في الفترة', 'جرّب توسيع المدة')}
+  </div>`;
+  host.scrollIntoView({behavior: 'smooth', block: 'start'});
 }
