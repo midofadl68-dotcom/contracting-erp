@@ -1,0 +1,960 @@
+/* ============================================================
+   ALFAGR — نظام المقاولات | واجهة المستخدم
+   واجهة واحدة (SPA) بدون مكتبات خارجية، RTL، mobile-first.
+   ============================================================ */
+'use strict';
+
+/* ---------- أدوات عامة ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const bdi = v => `<bdi>${esc(v)}</bdi>`;
+const today = () => new Date().toLocaleDateString('en-CA');
+const monthStart = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).toLocaleDateString('en-CA'); };
+const fmt = (v, d = 2) => v == null || v === '' ? '—' : Number(v).toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
+const fmtDate = v => v ? String(v).slice(0, 10) : '—';
+const dt = v => v ? String(v).replace('T', ' ').slice(0, 16) : '';
+
+const DOC_LABEL = {IPC:'مستخلص', FINAL_IPC:'مستخلص ختامي', SUP_INV:'فاتورة مورد', RECEIPT:'سند قبض',
+  PAYMENT:'سند صرف', JV:'قيد يومية', PR:'طلب شراء', PO:'أمر شراء', GRN:'إذن استلام', TASHWIN:'تشوينات',
+  ISSUE:'صرف مخزني', CONTRACT:'عقد'};
+const DOC_STATUS = {draft:'مسودة', approved:'معتمد', posted:'مرحّل'};
+const ROLE_LABEL = {admin:'مدير النظام', finance_mgr:'مدير مالي', accountant:'محاسب', site_eng:'مهندس موقع',
+  procurement:'مشتريات', storekeeper:'أمين مخزن', legal:'قانوني', tax:'ضرائب'};
+const PARTY_KIND = {client:'عميل', supplier:'مورد', subcontractor:'مقاول باطن', bank:'بنك', employee:'موظف'};
+const VATS = [['standard_14','ض.ق.م 14%'],['transitional','انتقالي'],['exempt','معفى']];
+
+/* ---------- أيقونات (SVG مضمّنة) ---------- */
+const ico = {
+  home:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M9.5 21v-6h5v6"/></svg>',
+  docs:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/><path d="M10 12h5M10 16h5"/></svg>',
+  reports:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V4"/><path d="M4 20h16"/><path d="M8 16v-5M12.5 16V7M17 16v-8"/></svg>',
+  master:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>',
+  settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1 2 2 0 1 1-4 0 1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 3 15a2 2 0 1 1 0-4 1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 9.6 4.4a2 2 0 1 1 4 0 1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.6 1.6 0 0 0 20.4 11a2 2 0 1 1 0 4z"/></svg>',
+  plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>',
+  search:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  back:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg>',
+  check:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 13 4 4L19 7"/></svg>',
+  post:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12h13"/><path d="m13 6 6 6-6 6"/></svg>',
+  users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M17 11a3 3 0 1 0 0-6"/><path d="M17.5 20c0-2.2-1-3.8-2.5-4.6"/></svg>',
+  logout:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></svg>',
+  doc:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/></svg>',
+  clock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  cash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/></svg>',
+  trend:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 17l5-5 3 3 8-8"/><path d="M15 7h5v5"/></svg>',
+  project:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 20h18"/><path d="M6 20V9l6-5 6 5v11"/><path d="M10 20v-5h4v5"/></svg>',
+  empty:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7h16v12H4z"/><path d="M4 7l2-3h12l2 3"/><path d="M9 12h6"/></svg>',
+  edit:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13.5 5.5 18 10"/></svg>'
+};
+
+/* ---------- الحالة ---------- */
+const S = {
+  token: sessionStorage.getItem('alfagr-token') || '',
+  role: '', look: null, me: null, toast: null
+};
+
+/* ---------- API ---------- */
+async function api(path, {method = 'GET', body} = {}) {
+  let r;
+  try {
+    r = await fetch(path, {
+      method, headers: {'Content-Type': 'application/json', ...(S.token && {Authorization: 'Bearer ' + S.token})},
+      body: body ? JSON.stringify(body) : undefined
+    });
+  } catch { throw new Error('لا يوجد اتصال بالسيرفر — تحقق من الشبكة'); }
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { logout(); throw new Error('انتهت الجلسة — سجّل الدخول من جديد'); }
+  if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'تعذر تنفيذ العملية');
+  return data;
+}
+
+/* ---------- تنبيه عائم ---------- */
+let toastTimer = null;
+function toast(msg, kind = 'ok') {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'toast show ' + kind;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, 3200);
+}
+
+/* ---------- عناصر مشتركة ---------- */
+const chip = s => `<span class="chip ${s}">${esc(DOC_STATUS[s] || s)}</span>`;
+const kpi = (label, value, hint, icon, tone = '') => `
+  <div class="card kpi ${tone}">
+    <div class="ico">${icon}</div>
+    <div class="label">${esc(label)}</div>
+    <div class="value">${value}</div>
+    ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}
+  </div>`;
+const emptyState = (msg, sub) => `<div class="card empty">${ico.empty}<div>${esc(msg)}</div>${sub ? `<div class="tag">${esc(sub)}</div>` : ''}</div>`;
+
+/* ---------- الدخول ---------- */
+function loginScreen(err = '') {
+  document.body.innerHTML = `
+    <div class="login-wrap">
+      <form class="login-card" id="loginform">
+        <img class="logo" src="logo.png" alt="ALFAGR Medical">
+        <h2>نظام المقاولات</h2>
+        <p>ALFAGR Medical — إدارة المشروعات والمستندات والحسابات</p>
+        ${err ? `<div class="alert err">${esc(err)}</div>` : ''}
+        <label class="field"><span>اسم المستخدم</span>
+          <input name="u" autocomplete="username" required autofocus></label>
+        <label class="field"><span>كلمة المرور</span>
+          <input name="p" type="password" autocomplete="current-password" required></label>
+        <button class="btn block" type="submit">دخول</button>
+      </form>
+    </div>`;
+  $('#loginform').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const r = await api('/login', {method: 'POST', body: {username: f.u.value.trim(), password: f.p.value}});
+      S.token = r.token; sessionStorage.setItem('alfagr-token', r.token);
+      sessionStorage.setItem('alfagr-user', f.u.value.trim());
+      await boot();
+    } catch (x) { loginScreen(x.message); }
+  };
+}
+
+function logout() {
+  S.token = ''; S.look = null; sessionStorage.removeItem('alfagr-token');
+  loginScreen();
+}
+
+/* ---------- الهيكل العام ---------- */
+const NAV = [
+  {hash: '#/', key: 'home', label: 'الرئيسية', icon: ico.home},
+  {hash: '#/projects', key: 'projects', label: 'المشروعات', icon: ico.project},
+  {hash: '#/documents', key: 'documents', label: 'المستندات', icon: ico.docs},
+  {hash: '#/reports', key: 'reports', label: 'التقارير', icon: ico.reports},
+  {hash: '#/master/parties', key: 'master', label: 'البيانات الأساسية', icon: ico.master},
+  {hash: '#/settings', key: 'settings', label: 'الإعدادات', icon: ico.settings}
+];
+
+function shell(activeKey, toolbar, content) {
+  const initials = (S.me?.username || '?').slice(0, 1).toUpperCase();
+  document.body.innerHTML = `
+    <header class="mainnav">
+      <div class="bar">
+        <a class="brand" href="#/">
+          <img src="logo.png" alt="ALFAGR">
+          <div><b>نظام المقاولات</b><span>ALFAGR Medical</span></div>
+        </a>
+        <nav class="links">
+          ${NAV.map(n => `<a href="${n.hash}" class="${n.key === activeKey ? 'on' : ''}">${n.icon}${esc(n.label)}</a>`).join('')}
+        </nav>
+        <div class="who">
+          <span class="avatar">${esc(initials)}</span>
+          <div style="line-height:1.1">
+            <div style="font-weight:700;color:var(--ink)">${esc(S.me?.username || '')}</div>
+            <div>${esc(ROLE_LABEL[S.role] || S.role)}</div>
+          </div>
+          <button class="icon-btn" id="logout" title="خروج" style="background:var(--bg);color:var(--muted)">${ico.logout}</button>
+        </div>
+      </div>
+    </header>
+    ${toolbar ? `<div class="toolbar-bar"><div class="inner">${toolbar}</div></div>` : ''}
+    <main class="wrap" id="view">${content}</main>
+    <div class="toast" id="toast"></div>`;
+  $('#logout').onclick = logout;
+}
+
+/* ---------- التوجيه ---------- */
+function route() {
+  const h = location.hash || '#/';
+  const parts = h.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const [a, b] = parts;
+  try {
+    if (!a) return screenDashboard();
+    if (a === 'documents' && b) return screenDocDetail(b);
+    if (a === 'documents') return screenDocuments();
+    if (a === 'new') return screenDocForm(null, b);
+    if (a === 'projects') return screenProjects();
+    if (a === 'master') return screenMaster(b || 'parties');
+    if (a === 'reports') return screenReports();
+    if (a === 'users') return screenUsers();
+    if (a === 'settings') return screenSettings();
+    return screenDashboard();
+  } catch (e) {
+    shell('', '', `<div class="alert err">${esc(e.message)}</div>`);
+  }
+}
+window.addEventListener('hashchange', route);
+
+/* ============================================================
+   لوحة التحكم
+   ============================================================ */
+async function screenDashboard() {
+  shell('home', `<div class="title">لوحة التحكم <small>نظرة سريعة على النشاط</small></div>`,
+    `<div class="grid kpis" id="kpis">
+      ${kpi('المشروعات', '—', '', ico.project)}
+      ${kpi('مستنية اعتماد', '—', '', ico.clock)}
+      ${kpi('إيراد الشهر', '—', '', ico.trend)}
+      ${kpi('صافي ربح الشهر', '—', '', ico.cash)}
+     </div>
+     <div class="section-title">إجراءات سريعة</div>
+     <div class="card pad"><div class="btn-row">
+       <a class="btn" href="#/new">${ico.plus} مستند جديد</a>
+       <a class="btn soft" href="#/documents">${ico.docs} كل المستندات</a>
+       <a class="btn ghost" href="#/reports">${ico.reports} التقارير</a>
+     </div></div>
+     <div class="section-title">آخر الحركات <small>أحدث المستندات</small></div>
+     <div id="recent"><div class="card pad"><div class="skeleton"></div></div></div>`);
+
+  const [docs, is] = await Promise.all([
+    api('/api/documents').catch(() => ({documents: [], summary: {}})),
+    api(`/reports/income-statement?date_from=${monthStart()}&date_to=${today()}`).catch(() => null)
+  ]);
+  const sm = docs.summary || {};
+  const revenue = is ? (is.lines || []).find(l => l.section === 'revenue')?.amount : null;
+  const net = is ? is.net_profit : null;
+  $('#kpis').innerHTML = [
+    kpi('المشروعات', fmt(sm.projects, 0), 'إجمالي المشروعات المسجلة', ico.project),
+    kpi('مستنية اعتماد', fmt(sm.pending, 0), 'مسودات تحتاج اعتماد', ico.clock),
+    kpi('إيراد الشهر', revenue == null ? '—' : fmt(revenue), is ? 'من قائمة الدخل لهذا الشهر' : 'للمحاسب والمدير المالي', ico.trend),
+    kpi('صافي ربح الشهر', net == null ? '—' : fmt(net), is ? 'بعد التكاليف والمصروفات' : 'للمحاسب والمدير المالي', ico.cash)
+  ].join('');
+
+  const recent = (docs.documents || []).slice(0, 5);
+  $('#recent').innerHTML = recent.length ? `<div class="card rows">${recent.map(d => `
+    <a class="row-item" href="#/documents/${d.id}" style="border-bottom:1px solid var(--line)">
+      <div class="row-top">
+        <div class="row-title">${esc(DOC_LABEL[d.doc_type] || d.doc_type)} — ${bdi(d.doc_no)}</div>
+        ${chip(d.status)}
+      </div>
+      <div class="row-meta">
+        <span>${esc(d.project || 'بدون مشروع')}</span>
+        <span>${bdi(fmtDate(d.doc_date))}</span>
+        ${+d.total ? `<span class="row-amount">${bdi(fmt(d.total))}</span>` : ''}
+      </div>
+    </a>`).join('')}</div>` : emptyState('لا توجد مستندات بعد', 'ابدأ بـ«مستند جديد»');
+}
+
+/* ============================================================
+   المستندات — قائمة
+   ============================================================ */
+const docState = {q: '', status: '', type: '', from: '', to: '', sort: 'new', page: 1, per: 10, rows: [], summary: {}};
+
+async function screenDocuments() {
+  shell('documents',
+    `<div class="title">المستندات <small>${docState.rows.length ? docState.rows.length + ' مستند' : ''}</small></div>
+     <div class="search">${ico.search}<input id="q" placeholder="ابحث برقم المستند أو المشروع أو الطرف" value="${esc(docState.q)}"></div>
+     <select class="compact" id="f-status">
+       <option value="">كل الحالات</option>
+       ${Object.entries(DOC_STATUS).map(([k, v]) => `<option value="${k}" ${docState.status === k ? 'selected' : ''}>${v}</option>`).join('')}
+     </select>
+     <select class="compact" id="f-type"><option value="">كل الأنواع</option></select>
+     <select class="compact" id="f-sort">
+       <option value="new" ${docState.sort === 'new' ? 'selected' : ''}>الأحدث</option>
+       <option value="old" ${docState.sort === 'old' ? 'selected' : ''}>الأقدم</option>
+       <option value="amount" ${docState.sort === 'amount' ? 'selected' : ''}>الأعلى قيمة</option>
+     </select>
+     <a class="btn sm" href="#/new">${ico.plus} جديد</a>`,
+    `<div id="doclist"><div class="card pad"><div class="skeleton"></div></div></div>`);
+
+  const bind = () => {
+    $('#q').oninput = e => { docState.q = e.target.value; docState.page = 1; renderDocList(); };
+    $('#f-status').onchange = e => { docState.status = e.target.value; docState.page = 1; renderDocList(); };
+    $('#f-type').onchange = e => { docState.type = e.target.value; docState.page = 1; renderDocList(); };
+    $('#f-sort').onchange = e => { docState.sort = e.target.value; renderDocList(); };
+  };
+  bind();
+
+  const d = await api('/api/documents');
+  docState.rows = d.documents || [];
+  docState.summary = d.summary || {};
+  const types = [...new Set(docState.rows.map(x => x.doc_type))].sort();
+  $('#f-type').innerHTML = '<option value="">كل الأنواع</option>' +
+    types.map(t => `<option value="${t}" ${docState.type === t ? 'selected' : ''}>${esc(DOC_LABEL[t] || t)}</option>`).join('');
+  renderDocList();
+}
+
+function filteredDocs() {
+  const q = docState.q.trim().toLowerCase();
+  let rows = docState.rows.filter(x =>
+    (!docState.status || x.status === docState.status) &&
+    (!docState.type || x.doc_type === docState.type) &&
+    (!docState.from || x.doc_date >= docState.from) &&
+    (!docState.to || x.doc_date <= docState.to) &&
+    (!q || [x.doc_no, x.project, x.party, DOC_LABEL[x.doc_type]].some(v => String(v || '').toLowerCase().includes(q))));
+  rows.sort((a, b) => docState.sort === 'old' ? a.id - b.id : docState.sort === 'amount' ? (+b.total || 0) - (+a.total || 0) : b.id - a.id);
+  return rows;
+}
+
+function renderDocList() {
+  const rows = filteredDocs();
+  const total = rows.length;
+  const pages = Math.max(1, Math.ceil(total / docState.per));
+  if (docState.page > pages) docState.page = pages;
+  const start = (docState.page - 1) * docState.per;
+  const pageRows = rows.slice(start, start + docState.per);
+
+  if (!docState.rows.length) {
+    $('#doclist').innerHTML = emptyState('لا توجد مستندات بعد', 'اضغط «جديد» لإنشاء أول مستند');
+    return;
+  }
+  if (!total) {
+    $('#doclist').innerHTML = emptyState('لا توجد نتائج مطابقة', 'جرّب تغيير كلمة البحث أو الفلاتر');
+    return;
+  }
+  $('#doclist').innerHTML = `
+    <div class="card table-wrap">
+      <table class="data">
+        <thead><tr><th>النوع</th><th>الرقم</th><th>المشروع</th><th>التاريخ</th><th>القيمة</th><th>الحالة</th></tr></thead>
+        <tbody>
+        ${pageRows.map(d => `
+          <tr onclick="location.hash='#/documents/${d.id}'" style="cursor:pointer">
+            <td>${esc(DOC_LABEL[d.doc_type] || d.doc_type)}</td>
+            <td>${bdi(d.doc_no)}</td>
+            <td>${esc(d.project || '—')}</td>
+            <td>${bdi(fmtDate(d.doc_date))}</td>
+            <td class="num">${+d.total ? bdi(fmt(d.total)) : '—'}</td>
+            <td>${chip(d.status)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="btn-row" style="justify-content:space-between;align-items:center;margin-top:10px">
+      <span class="tag">${start + 1}–${Math.min(start + docState.per, total)} من ${total}</span>
+      <span class="btn-row">
+        <button class="btn sm ghost" id="prev" ${docState.page === 1 ? 'disabled' : ''}>السابق</button>
+        <button class="btn sm ghost" id="next" ${docState.page === pages ? 'disabled' : ''}>التالي</button>
+      </span>
+    </div>`;
+  $('#prev').onclick = () => { docState.page--; renderDocList(); };
+  $('#next').onclick = () => { docState.page++; renderDocList(); };
+}
+
+/* ============================================================
+   تفاصيل المستند (شاشة سجل)
+   ============================================================ */
+async function screenDocDetail(id) {
+  shell('documents', `<div class="title"><a href="#/documents" class="btn sm ghost">${ico.back} رجوع</a></div>`,
+    `<div class="card pad"><div class="skeleton"></div></div>`);
+  const d = await api('/documents/' + id);
+  const x = d.document || {};
+  const canApprove = x.status === 'draft' && ['finance_mgr', 'admin'].includes(S.role);
+  const canPost = x.status === 'approved' && ['finance_mgr', 'accountant', 'admin'].includes(S.role);
+  const lines = d.lines || [];
+  const je = d.journal || [];
+  const jl = d.journal_lines || [];
+
+  shell('documents', `
+    <div class="title">
+      <a href="#/documents" class="btn sm ghost">${ico.back} رجوع</a>
+      <span>${esc(DOC_LABEL[x.doc_type] || x.doc_type)} — ${bdi(x.doc_no)}</span>
+      ${chip(x.status)}
+    </div>
+    <div class="btn-row">
+      ${canApprove ? `<button class="btn sm" id="act-approve">${ico.check} اعتماد</button>` : ''}
+      ${canPost ? `<button class="btn sm" id="act-post">${ico.post} ترحيل</button>` : ''}
+    </div>`,
+    `<div class="grid" style="grid-template-columns:1fr;gap:12px">
+      <div class="card pad">
+        <div class="section-title" style="margin-top:0">بيانات المستند</div>
+        <div class="grid" style="grid-template-columns:1fr 1fr;gap:6px 14px;font-size:13.5px">
+          <div><span class="tag">المشروع</span><div>${esc(x.project_name || '—')}</div></div>
+          <div><span class="tag">الطرف</span><div>${esc(x.party_name || '—')}</div></div>
+          <div><span class="tag">التاريخ</span><div>${bdi(fmtDate(x.doc_date))}</div></div>
+          <div><span class="tag">القيمة</span><div>${bdi(fmt(lines.reduce((s, l) => s + (+l.qty || 0) * (+l.unit_price || 0), 0)))}</div></div>
+          <div><span class="tag">أنشأه</span><div>${esc(x.created_by_name || '—')}</div></div>
+          <div><span class="tag">اعتمده</span><div>${esc(x.approved_by || '—')}</div></div>
+          <div><span class="tag">رحّله</span><div>${esc(x.posted_by || '—')}</div></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="section-title" style="margin:0;padding:12px 14px 6px">بنود المستند</div>
+        <div class="table-wrap"><table class="data">
+          <thead><tr><th>البند</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th><th>مدين</th><th>دائن</th></tr></thead>
+          <tbody>${lines.map(l => `<tr>
+            <td>${esc(l.item_name || l.item_code || l.account_code || '—')}</td>
+            <td class="num">${l.qty != null ? bdi(l.qty) : '—'}</td>
+            <td class="num">${l.unit_price != null ? bdi(fmt(l.unit_price)) : '—'}</td>
+            <td class="num">${l.line_total ? bdi(fmt(l.line_total)) : '—'}</td>
+            <td class="num">${l.debit ? bdi(fmt(l.debit)) : '—'}</td>
+            <td class="num">${l.credit ? bdi(fmt(l.credit)) : '—'}</td></tr>`).join('') || '<tr><td colspan="6">لا توجد بنود</td></tr>'}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="section-title" style="margin:0;padding:12px 14px 6px">القيد المحاسبي</div>
+        ${je.length ? je.map(e => `<div style="padding:0 14px 6px" class="tag">قيد #${e.id} — ${bdi(fmtDate(e.entry_date))} — ${esc(e.status)}${e.posted_by ? ' • رحّله ' + esc(e.posted_by) : ''}${e.posted_at ? ' • ' + bdi(dt(e.posted_at)) : ''}</div>`).join('') +
+          `<div class="table-wrap"><table class="data"><thead><tr><th>الحساب</th><th>مدين</th><th>دائن</th></tr></thead>
+           <tbody>${jl.map(l => `<tr><td>${bdi(l.account_code)} — ${esc(l.account_name || '')}</td><td class="num">${bdi(fmt(l.debit))}</td><td class="num">${bdi(fmt(l.credit))}</td></tr>`).join('')}</tbody></table></div>`
+        : '<div class="empty">لا يوجد قيد محاسبي — المستند لم يُرحّل بعد</div>'}
+      </div>
+    </div>`);
+
+  if (canApprove) $('#act-approve').onclick = async () => {
+    try { await api(`/documents/${id}/approve`, {method: 'POST'}); toast('تم اعتماد المستند'); route(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  if (canPost) $('#act-post').onclick = async () => {
+    try { await api(`/documents/${id}/post`, {method: 'POST'}); toast('تم ترحيل المستند'); route(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+/* ============================================================
+   إنشاء مستند — معالج خطوة بخطوة
+   ============================================================ */
+const DOC_META = {
+  IPC: {project: 1, lines: 'items'},
+  FINAL_IPC: {project: 1, lines: 'items'},
+  SUP_INV: {project: 1, party: 'supplier', lines: 'items'},
+  PR: {project: 1, lines: 'items'},
+  RECEIPT: {project: 1, party: 'client', cash: 1, contra: 'ar', amount: 1},
+  PAYMENT: {project: 1, party: 'supplier', cash: 1, contra: 'ap', amount: 1},
+  JV: {lines: 'jv'}
+};
+const DRAFT_KEY = 'alfagr-draft';
+let W = null;
+
+const loadDraft = () => { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch { return null; } };
+const saveDraft = () => { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(W)); } catch {} };
+const clearDraft = () => { try { localStorage.removeItem(DRAFT_KEY); } catch {} };
+
+function newWizard(type) {
+  const types = availableDocTypes();
+  return {
+    step: 1,
+    type: type && types.includes(type) ? type : null,
+    header: {doc_date: today(), project_id: '', party_id: '', cash_account: '', contra_account: '', amount: ''},
+    lines: [{item_code: '', qty: 1, unit_price: ''}],
+    ts: Date.now()
+  };
+}
+function availableDocTypes() {
+  return ((S.look?.doc_types) || []).filter(t => DOC_META[t]);
+}
+
+function screenDocForm(_x, type) {
+  const draft = loadDraft();
+  if (!W) {
+    if (draft && draft.header && !type) {
+      shell('documents', `<div class="title">مستند جديد</div>`, `
+        <div class="card pad">
+          <div class="alert info">لديك مسودة غير محفوظة (${esc(DOC_LABEL[draft.type] || 'مستند')} — ${bdi(fmtDate(draft.header.doc_date))}).</div>
+          <div class="btn-row">
+            <button class="btn" id="resume">استكمال المسودة</button>
+            <button class="btn ghost" id="fresh">بدء مستند جديد</button>
+          </div>
+        </div>`);
+      $('#resume').onclick = () => { W = draft; renderWizard(); };
+      $('#fresh').onclick = () => { clearDraft(); W = newWizard(type); renderWizard(); };
+      return;
+    }
+    W = draft && !type ? draft : newWizard(type);
+  }
+  if (type && W.type !== type && !W.header.amount && W.lines.length <= 1 && !W.lines[0].item_code) { W = newWizard(type); }
+  renderWizard();
+}
+
+function stepBar() {
+  return `<div class="stepper">${[1, 2, 3, 4].map(i => `<div class="${W.step >= i ? 'on' : ''}"></div>`).join('')}</div>`;
+}
+
+function renderWizard() {
+  saveDraft();
+  const types = availableDocTypes();
+  if (!types.length) {
+    shell('documents', `<div class="title">مستند جديد</div>`,
+      `<div class="alert err">دورك لا يملك صلاحية إنشاء مستندات — تُنشأ بحساب المحاسب أو مهندس الموقع وتُعتمد من المدير المالي.</div>`);
+    return;
+  }
+  const m = W.type ? DOC_META[W.type] : null;
+  let body = '';
+
+  if (W.step === 1) {
+    body = `<div class="card pad">
+      <div class="section-title" style="margin-top:0">نوع المستند</div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
+        ${types.map(t => `<button class="btn ${W.type === t ? '' : 'soft'}" data-type="${t}" style="justify-content:flex-start">${ico.doc} ${esc(DOC_LABEL[t] || t)}</button>`).join('')}
+      </div></div>`;
+  } else if (W.step === 2) {
+    const partyPool = (S.look.parties || []).filter(p => p.kind === m.party);
+    body = `<div class="card pad">
+      <div class="section-title" style="margin-top:0">بيانات ${esc(DOC_LABEL[W.type])}</div>
+      <div class="grid" style="grid-template-columns:1fr;gap:0 14px" id="formgrid">
+        <label class="field"><span>التاريخ <b class="req">*</b></span>
+          <input type="date" id="h-date" value="${esc(W.header.doc_date)}" required></label>
+        ${m.project ? `<label class="field"><span>المشروع ${W.type === 'IPC' || W.type === 'PR' ? '<b class="req">*</b>' : ''}</span>
+          <select id="h-project"><option value="">— بدون —</option>
+          ${(S.look.projects || []).map(p => `<option value="${p.id}" ${String(W.header.project_id) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : ''}
+        ${m.party ? `<label class="field"><span>${esc(PARTY_KIND[m.party])} <b class="req">*</b></span>
+          <select id="h-party"><option value="">— اختر —</option>
+          ${partyPool.map(p => `<option value="${p.id}" ${String(W.header.party_id) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : ''}
+        ${m.cash ? `<label class="field"><span>حساب النقدية/البنك <b class="req">*</b></span>
+          <select id="h-cash">${(S.look.cash_accounts || []).map(a => `<option value="${esc(a.code)}" ${W.header.cash_account === a.code ? 'selected' : ''}>${esc(a.code)} — ${esc(a.name)}</option>`).join('')}</select></label>` : ''}
+        ${m.contra ? `<label class="field"><span>الحساب المقابل <b class="req">*</b></span>
+          <select id="h-contra">${((m.contra === 'ar' ? S.look.ar_accounts : S.look.ap_accounts) || []).map(a => `<option value="${esc(a.code)}" ${W.header.contra_account === a.code ? 'selected' : ''}>${esc(a.code)} — ${esc(a.name)}</option>`).join('')}</select></label>` : ''}
+        ${m.amount ? `<label class="field"><span>المبلغ <b class="req">*</b></span>
+          <input type="number" min="0.01" step="0.01" id="h-amount" value="${esc(W.header.amount)}" placeholder="0.00"></label>` : ''}
+      </div></div>`;
+  } else if (W.step === 3) {
+    const rows = W.lines.map((l, i) => m.lines === 'jv' ? `
+      <div class="card pad" style="margin-bottom:8px" data-row="${i}">
+        <label class="field"><span>الحساب</span><select data-f="account_code" data-i="${i}">
+          ${(S.look.accounts || []).map(a => `<option value="${esc(a.code)}" ${l.account_code === a.code ? 'selected' : ''}>${esc(a.code)} — ${esc(a.name)}</option>`).join('')}</select></label>
+        <div class="field-row">
+          <label class="field"><span>مدين</span><input type="number" step="0.01" min="0" data-f="debit" data-i="${i}" value="${esc(l.debit ?? '')}"></label>
+          <label class="field"><span>دائن</span><input type="number" step="0.01" min="0" data-f="credit" data-i="${i}" value="${esc(l.credit ?? '')}"></label>
+        </div>
+        ${W.lines.length > 2 ? `<button class="btn sm ghost" data-del="${i}">حذف البند</button>` : ''}
+      </div>` : `
+      <div class="card pad" style="margin-bottom:8px" data-row="${i}">
+        <label class="field"><span>الصنف</span><select data-f="item_code" data-i="${i}">
+          ${(S.look.items || []).map(it => `<option value="${esc(it.code)}" ${l.item_code === it.code ? 'selected' : ''}>${esc(it.name)} (${esc(it.uom)})</option>`).join('')}</select></label>
+        <div class="field-row">
+          <label class="field"><span>الكمية</span><input type="number" min="0.001" step="0.001" data-f="qty" data-i="${i}" value="${esc(l.qty ?? 1)}"></label>
+          <label class="field"><span>سعر الوحدة</span><input type="number" min="0" step="0.01" data-f="unit_price" data-i="${i}" value="${esc(l.unit_price ?? '')}"></label>
+        </div>
+        ${W.lines.length > 1 ? `<button class="btn sm ghost" data-del="${i}">حذف البند</button>` : ''}
+      </div>`).join('');
+    const total = m.lines === 'jv' ? null : W.lines.reduce((s, l) => s + (+l.qty || 0) * (+l.unit_price || 0), 0);
+    body = `<div class="card pad">
+      <div class="section-title" style="margin-top:0">البنود</div>
+      ${rows}
+      <div class="btn-row">
+        <button class="btn soft" id="addline">${ico.plus} إضافة بند</button>
+        ${total != null ? `<span class="tag" style="margin-inline-start:auto">الإجمالي: <b>${bdi(fmt(total))}</b></span>` : ''}
+      </div></div>`;
+  } else {
+    const h = W.header;
+    const proj = (S.look.projects || []).find(p => String(p.id) === String(h.project_id));
+    const party = (S.look.parties || []).find(p => String(p.id) === String(h.party_id));
+    const total = m.amount ? (+h.amount || 0) : W.lines.reduce((s, l) => s + (+l.qty || 0) * (+l.unit_price || 0), 0);
+    body = `<div class="card pad">
+      <div class="section-title" style="margin-top:0">مراجعة وحفظ</div>
+      <div class="grid" style="grid-template-columns:1fr 1fr;gap:6px 14px;font-size:13.5px">
+        <div><span class="tag">النوع</span><div>${esc(DOC_LABEL[W.type])}</div></div>
+        <div><span class="tag">التاريخ</span><div>${bdi(fmtDate(h.doc_date))}</div></div>
+        <div><span class="tag">المشروع</span><div>${esc(proj?.name || '—')}</div></div>
+        <div><span class="tag">الطرف</span><div>${esc(party?.name || '—')}</div></div>
+        ${m.cash ? `<div><span class="tag">النقدية</span><div>${bdi(h.cash_account || '—')}</div></div>` : ''}
+        ${m.contra ? `<div><span class="tag">المقابل</span><div>${bdi(h.contra_account || '—')}</div></div>` : ''}
+        <div><span class="tag">القيمة</span><div><b>${bdi(fmt(total))}</b></div></div>
+        <div><span class="tag">عدد البنود</span><div>${m.amount ? 1 : W.lines.length}</div></div>
+      </div>
+      <div class="alert info" style="margin-top:12px">سيُحفظ المستند كمسودة، ثم يُعتمد من المدير المالي، وبعدها يُرحّل.</div>
+    </div>`;
+  }
+
+  const canNext = W.step === 1 ? !!W.type
+    : W.step === 2 ? (!DOC_META[W.type].amount || (+W.header.amount > 0)) && (W.type !== 'IPC' && W.type !== 'PR' || !!W.header.project_id)
+    : true;
+
+  shell('documents', `
+    <div class="title"><a href="#/documents" class="btn sm ghost">${ico.back} إلغاء</a>
+      <span>مستند جديد ${W.type ? '— ' + esc(DOC_LABEL[W.type]) : ''}</span></div>`,
+    `${stepBar()}
+     <div id="wizard">${body}</div>
+     <div class="card pad" style="position:sticky;bottom:8px;margin-top:12px;display:flex;gap:8px;justify-content:space-between">
+       <button class="btn ghost" id="w-back" ${W.step === 1 ? 'disabled' : ''}>السابق</button>
+       ${W.step < 4 ? `<button class="btn" id="w-next" ${canNext ? '' : 'disabled'}>التالي</button>`
+                    : `<button class="btn" id="w-save">${ico.check} حفظ كمسودة</button>`}
+     </div>`);
+
+  // ربط الأحداث
+  $$('#wizard [data-type]').forEach(b => b.onclick = () => { W.type = b.dataset.type; W.step = 2; renderWizard(); });
+  if (W.step === 2) {
+    const bind = (id, key, cast = v => v) => { const el = $('#' + id); if (el) el.onchange = () => { W.header[key] = cast(el.value); saveDraft(); }; };
+    bind('h-date', 'doc_date'); bind('h-project', 'project_id'); bind('h-party', 'party_id');
+    bind('h-cash', 'cash_account'); bind('h-contra', 'contra_account'); bind('h-amount', 'amount');
+    if (m.contra && !W.header.contra_account) {
+      W.header.contra_account = ((m.contra === 'ar' ? S.look.ar_accounts : S.look.ap_accounts) || [])[0]?.code || '';
+    }
+    if (m.cash && !W.header.cash_account) W.header.cash_account = (S.look.cash_accounts || [])[0]?.code || '';
+  }
+  if (W.step === 3) {
+    $$('#wizard [data-f]').forEach(el => el.onchange = () => {
+      const i = +el.dataset.i, f = el.dataset.f;
+      W.lines[i][f] = el.value; saveDraft();
+    });
+    $$('#wizard [data-del]').forEach(b => b.onclick = () => { W.lines.splice(+b.dataset.del, 1); renderWizard(); });
+    $('#addline').onclick = () => {
+      W.lines.push(DOC_META[W.type].lines === 'jv' ? {account_code: '', debit: '', credit: ''} : {item_code: '', qty: 1, unit_price: ''});
+      renderWizard();
+    };
+  }
+  $('#w-back').onclick = () => { W.step--; renderWizard(); };
+  const nx = $('#w-next'); if (nx) nx.onclick = () => { W.step++; renderWizard(); };
+  const sv = $('#w-save'); if (sv) sv.onclick = () => saveWizard();
+}
+
+async function saveWizard() {
+  const m = DOC_META[W.type];
+  const body = {doc_type: W.type, doc_no: W.type + '-' + Date.now(), doc_date: W.header.doc_date, lines: []};
+  if (W.header.project_id) body.project_id = +W.header.project_id;
+  if (W.header.party_id) body.party_id = +W.header.party_id;
+  if (m.cash) body.cash_account = W.header.cash_account;
+  if (m.contra) body.contra_account = W.header.contra_account;
+  if (m.amount) body.lines.push({qty: 1, unit_price: +W.header.amount});
+  else W.lines.forEach(l => {
+    if (m.lines === 'jv') body.lines.push({account_code: l.account_code || (S.look.accounts || [])[0]?.code, debit: +(l.debit || 0), credit: +(l.credit || 0)});
+    else body.lines.push({item_code: l.item_code || (S.look.items || [])[0]?.code, qty: +(l.qty || 1), unit_price: +(l.unit_price || 0), project_id: body.project_id});
+  });
+  try {
+    const r = await api('/documents', {method: 'POST', body});
+    clearDraft(); W = null;
+    toast('تم حفظ المستند كمسودة');
+    location.hash = '#/documents/' + r.id;
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ============================================================
+   المشروعات
+   ============================================================ */
+async function screenProjects() {
+  shell('projects',
+    `<div class="title">المشروعات <small>العقود وحالتها</small></div>
+     ${(S.look.can_edit_master) ? `<a class="btn sm" href="#/master/projects">${ico.plus} مشروع</a>` : ''}`,
+    `<div id="plist"><div class="card pad"><div class="skeleton"></div></div></div>`);
+  const rows = await api('/projects');
+  if (!rows.length) { $('#plist').innerHTML = emptyState('لا توجد مشروعات', 'أضف مشروعًا من البيانات الأساسية'); return; }
+  const canApproveContract = ['admin', 'finance_mgr'].includes(S.role);
+  $('#plist').innerHTML = `<div class="rows">${rows.map(p => `
+    <div class="card pad">
+      <div class="row-top">
+        <div class="row-title">${bdi(p.code)} — ${esc(p.name)}</div>
+        ${p.contract_status === 'approved' ? '<span class="chip posted">العقد معتمد</span>' : '<span class="chip draft">العقد تحت المراجعة</span>'}
+      </div>
+      <div class="row-meta">
+        <span>${esc(p.client_name || 'بدون عميل')}</span>
+        <span>القيمة: <b>${bdi(fmt(p.contract_value))}</b></span>
+        <span>${bdi(fmtDate(p.contract_date))}</span>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        ${p.contract_status !== 'approved' && canApproveContract ? `<button class="btn sm" data-approve-contract="${p.id}">${ico.check} اعتماد العقد</button>` : ''}
+        ${S.look.can_edit_master ? `<button class="btn sm ghost" data-edit-project="${p.id}">${ico.edit} تعديل</button>` : ''}
+      </div>
+    </div>`).join('')}</div>`;
+  $$('#plist [data-approve-contract]').forEach(b => b.onclick = async () => {
+    try { await api(`/projects/${b.dataset.approveContract}/approve-contract`, {method: 'POST'}); toast('تم اعتماد العقد'); route(); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+  $$('#plist [data-edit-project]').forEach(b => b.onclick = () => location.hash = '#/master/projects');
+}
+
+/* ============================================================
+   البيانات الأساسية
+   ============================================================ */
+const MD = {
+  parties: {title: 'العملاء والموردون', path: '/parties', key: 'id',
+    fields: [{n: 'kind', l: 'النوع', t: 'select', r: 1, o: () => Object.entries(PARTY_KIND)},
+             {n: 'name', l: 'الاسم', r: 1}, {n: 'tax_id', l: 'الرقم الضريبي'}, {n: 'phone', l: 'الهاتف'},
+             {n: 'email', l: 'البريد الإلكتروني', t: 'email'}, {n: 'address', l: 'العنوان', t: 'textarea'}],
+    label: r => `${PARTY_KIND[r.kind] || r.kind} — ${r.name}`,
+    cols: [['kind', 'النوع', r => PARTY_KIND[r.kind] || r.kind], ['name', 'الاسم', r => r.name], ['phone', 'الهاتف', r => r.phone || '—'], ['tax_id', 'الرقم الضريبي', r => r.tax_id || '—']]},
+  projects: {title: 'المشروعات', path: '/projects', key: 'id',
+    fields: [{n: 'code', l: 'الكود', r: 1}, {n: 'name', l: 'اسم المشروع', r: 1},
+             {n: 'client_id', l: 'العميل', t: 'select', r: 1, o: () => (S.look.clients || []).map(c => [c.id, c.name])},
+             {n: 'contract_value', l: 'قيمة العقد', t: 'number', r: 1, step: '0.01', min: '0'},
+             {n: 'contract_date', l: 'تاريخ العقد', t: 'date', r: 1},
+             {n: 'vat_regime', l: 'النظام الضريبي', t: 'select', r: 1, o: () => VATS},
+             {n: 'retention_pct', l: 'نسبة المحتجزات %', t: 'number', step: '0.01', min: '0', max: '100'},
+             {n: 'tashwin_pct', l: 'نسبة التشوينات %', t: 'number', step: '0.01', min: '0', max: '100'},
+             {n: 'site_location', l: 'موقع العمل'}],
+    label: r => `${r.code} — ${r.name}`,
+    cols: [['code', 'الكود', r => r.code], ['name', 'المشروع', r => r.name], ['client_name', 'العميل', r => r.client_name || '—'],
+           ['contract_value', 'القيمة', r => fmt(r.contract_value)], ['contract_status', 'العقد', r => r.contract_status === 'approved' ? 'معتمد' : 'تحت المراجعة']]},
+  items: {title: 'الأصناف', path: '/items', key: 'code',
+    fields: [{n: 'code', l: 'الكود', r: 1}, {n: 'name', l: 'الاسم', r: 1}, {n: 'uom', l: 'وحدة القياس', r: 1},
+             {n: 'category', l: 'المجموعة', list: 'categories'},
+             {n: 'stock_account', l: 'حساب المخزون', t: 'select', empty: 1, o: () => (S.look.inventory_accounts || []).map(a => [a.code, a.code + ' — ' + a.name])}],
+    label: r => `${r.code} — ${r.name}`,
+    cols: [['code', 'الكود', r => r.code], ['name', 'الصنف', r => r.name], ['uom', 'الوحدة', r => r.uom], ['category', 'المجموعة', r => r.category || '—']]},
+  warehouses: {title: 'المخازن', path: '/warehouses', key: 'id',
+    fields: [{n: 'name', l: 'اسم المخزن', r: 1},
+             {n: 'project_id', l: 'المشروع (اتركه فاضي للمخزن الرئيسي)', t: 'select', empty: 1, o: () => (S.look.projects || []).map(p => [p.id, p.name])}],
+    label: r => r.name,
+    cols: [['name', 'المخزن', r => r.name], ['project_name', 'المشروع', r => r.project_name || 'المخزن الرئيسي']]}
+};
+let mdKind = 'parties', mdRows = [], mdEdit = null;
+
+async function screenMaster(kind) {
+  mdKind = MD[kind] ? kind : 'parties';
+  const meta = MD[mdKind];
+  shell('master', `
+    <div class="title">البيانات الأساسية <small>${esc(meta.title)}</small></div>
+    <select class="compact" id="md-kind">${Object.entries(MD).map(([k, v]) => `<option value="${k}" ${k === mdKind ? 'selected' : ''}>${esc(v.title)}</option>`).join('')}</select>
+    <div class="search">${ico.search}<input id="md-q" placeholder="بحث"></div>
+    ${S.look.can_edit_master ? `<button class="btn sm" id="md-add">${ico.plus} إضافة</button>` : ''}`,
+    `<div id="md-list"><div class="card pad"><div class="skeleton"></div></div></div>`);
+  $('#md-kind').onchange = e => location.hash = '#/master/' + e.target.value;
+  $('#md-q').oninput = () => renderMaster();
+  if (S.look.can_edit_master) $('#md-add').onclick = () => masterSheet(null);
+  await loadMaster();
+}
+
+async function loadMaster() {
+  S.look = await api('/api/lookups');
+  mdRows = await api(MD[mdKind].path);
+  renderMaster();
+}
+
+function renderMaster() {
+  const meta = MD[mdKind];
+  const q = ($('#md-q')?.value || '').trim().toLowerCase();
+  const rows = mdRows.filter(r => !q || meta.label(r).toLowerCase().includes(q));
+  if (!mdRows.length) {
+    $('#md-list').innerHTML = emptyState('لا توجد بيانات بعد', S.look.can_edit_master ? 'اضغط «إضافة» لبدء الإدخال' : 'الإضافة للمدير أو المدير المالي');
+    return;
+  }
+  $('#md-list').innerHTML = `<div class="card table-wrap"><table class="data">
+    <thead><tr>${meta.cols.map(c => `<th>${esc(c[1])}</th>`).join('')}<th></th></tr></thead>
+    <tbody>${rows.map(r => `<tr>
+      ${meta.cols.map(c => `<td>${c[2](r) == null ? '—' : (typeof c[2](r) === 'number' ? bdi(fmt(c[2](r))) : esc(c[2](r)))}</td>`).join('')}
+      <td>${S.look.can_edit_master ? `<button class="btn sm ghost" data-edit="${esc(r[meta.key])}">${ico.edit}</button>` : ''}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+  $$('#md-list [data-edit]').forEach(b => b.onclick = () => {
+    const row = mdRows.find(r => String(r[meta.key]) === String(b.dataset.edit));
+    if (row) masterSheet(row);
+  });
+}
+
+function masterSheet(row) {
+  const meta = MD[mdKind];
+  mdEdit = row;
+  const f = (x) => {
+    const val = row && row[x.n] != null ? row[x.n] : '';
+    const req = x.r ? 'required' : '';
+    if (x.t === 'select') {
+      const opts = (x.o() || []).map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+      return `<label class="field"><span>${x.l}${x.r ? ' *' : ''}</span><select name="${x.n}" ${req}>${x.empty ? '<option value="">— بدون —</option>' : ''}${opts}</select></label>`;
+    }
+    if (x.t === 'textarea') return `<label class="field"><span>${x.l}</span><textarea name="${x.n}" rows="2">${esc(val)}</textarea></label>`;
+    return `<label class="field"><span>${x.l}${x.r ? ' *' : ''}</span><input name="${x.n}" type="${x.t || 'text'}" value="${esc(val)}" ${x.step ? `step="${x.step}"` : ''} ${x.min ? `min="${x.min}"` : ''} ${req}></label>`;
+  };
+  const host = document.createElement('div');
+  host.className = 'sheet';
+  host.innerHTML = `<form class="inner" id="mdsheet">
+      <div class="section-title" style="margin-top:0">${row ? 'تعديل' : 'إضافة'} — ${esc(meta.title)}</div>
+      ${meta.fields.map(f).join('')}
+      <div class="btn-row" style="justify-content:flex-end">
+        <button type="button" class="btn ghost" id="md-cancel">إلغاء</button>
+        <button class="btn" type="submit">حفظ</button>
+      </div></form>`;
+  document.body.appendChild(host);
+  $('#md-cancel').onclick = () => host.remove();
+  $('#mdsheet').onsubmit = async e => {
+    e.preventDefault();
+    const form = e.target, body = {};
+    for (const x of meta.fields) {
+      let v = form[x.n] ? form[x.n].value : '';
+      if (x.t === 'number') { if (v === '') continue; v = Number(v); }
+      else if (x.n === 'client_id' || x.n === 'project_id') v = v === '' ? null : Number(v);
+      body[x.n] = v;
+    }
+    try {
+      const url = row ? `${meta.path}/${encodeURIComponent(row[meta.key])}` : meta.path;
+      await api(url, {method: row ? 'PUT' : 'POST', body});
+      host.remove(); toast('تم الحفظ'); await loadMaster();
+    } catch (e2) { toast(e2.message, 'err'); }
+  };
+}
+
+/* ============================================================
+   التقارير
+   ============================================================ */
+let rpKind = 'tb', rpCsv = null, rpPeriods = [];
+
+async function screenReports() {
+  shell('reports',
+    `<div class="title">التقارير <small>الفترة المالية</small></div>
+     <select class="compact" id="rp-period"><option value="">— حسب التواريخ —</option></select>
+     <input type="date" class="compact" id="rp-from" title="من">
+     <input type="date" class="compact" id="rp-to" title="إلى">
+     <select class="compact" id="rp-kind">
+       <option value="tb" ${rpKind === 'tb' ? 'selected' : ''}>ميزان المراجعة</option>
+       <option value="is" ${rpKind === 'is' ? 'selected' : ''}>قائمة الدخل</option>
+       <option value="bs" ${rpKind === 'bs' ? 'selected' : ''}>الميزانية العمومية</option>
+     </select>
+     <button class="btn sm ghost" id="rp-csv">تصدير CSV</button>`,
+    `<div id="rp-out"><div class="card pad"><div class="skeleton"></div></div></div>`);
+
+  try {
+    rpPeriods = await api('/reports/periods');
+    const sel = $('#rp-period');
+    sel.innerHTML = '<option value="">— حسب التواريخ —</option>' +
+      rpPeriods.map(p => `<option value="${p.id}">من ${p.start_date} إلى ${p.end_date}</option>`).join('');
+    const cur = rpPeriods.find(p => p.start_date <= today() && p.end_date >= today()) || rpPeriods[0];
+    if (cur) sel.value = String(cur.id);
+    sel.onchange = () => runReport();
+    $('#rp-from').onchange = () => { $('#rp-period').value = ''; runReport(); };
+    $('#rp-to').onchange = () => { $('#rp-period').value = ''; runReport(); };
+    $('#rp-kind').onchange = e => { rpKind = e.target.value; runReport(); };
+    $('#rp-csv').onclick = exportCsv;
+    await runReport();
+  } catch (e) {
+    $('#rp-out').innerHTML = `<div class="alert err">${esc(e.message)}</div>`;
+  }
+}
+
+async function runReport() {
+  const pid = $('#rp-period').value, from = $('#rp-from').value, to = $('#rp-to').value;
+  const qs = pid ? ('period_id=' + pid) : (from && to ? `date_from=${from}&date_to=${to}` : '');
+  $('#rp-out').innerHTML = '<div class="card pad"><div class="skeleton"></div></div>';
+  try {
+    if (rpKind === 'tb') {
+      const r = await api('/reports/trial-balance' + (qs ? '?' + qs : ''));
+      const rows = r.rows || [];
+      rpCsv = [['كود', 'الحساب', 'افتتاحي مدين', 'افتتاحي دائن', 'حركة مدين', 'حركة دائن', 'ختامي مدين', 'ختامي دائن']];
+      $('#rp-out').innerHTML = `<div class="card">
+        <div class="section-title" style="margin:0;padding:12px 14px 4px">ميزان المراجعة <small>من ${bdi(r.period.start_date)} إلى ${bdi(r.period.end_date)}</small></div>
+        <div class="table-wrap"><table class="data">
+          <thead><tr><th>كود</th><th>الحساب</th><th>افتتاحي مدين</th><th>افتتاحي دائن</th><th>حركة مدين</th><th>حركة دائن</th><th>ختامي مدين</th><th>ختامي دائن</th></tr></thead>
+          <tbody>${rows.map(x => `<tr><td>${bdi(x.account_code)}</td><td>${esc(x.account_name)}</td>
+            <td class="num">${fmt(x.opening_debit)}</td><td class="num">${fmt(x.opening_credit)}</td>
+            <td class="num">${fmt(x.period_debit)}</td><td class="num">${fmt(x.period_credit)}</td>
+            <td class="num">${fmt(x.closing_debit)}</td><td class="num">${fmt(x.closing_credit)}</td></tr>`).join('') ||
+            '<tr><td colspan="8">لا توجد حركة في الفترة</td></tr>'}</tbody>
+          <tfoot><tr><td colspan="2">الإجمالي</td><td></td><td></td>
+            <td class="num">${fmt(r.totals.period_debit)}</td><td class="num">${fmt(r.totals.period_credit)}</td>
+            <td class="num">${fmt(r.totals.closing_debit)}</td><td class="num">${fmt(r.totals.closing_credit)}</td></tr></tfoot>
+        </table></div></div>`;
+      rows.forEach(x => rpCsv.push([x.account_code, x.account_name, x.opening_debit, x.opening_credit, x.period_debit, x.period_credit, x.closing_debit, x.closing_credit]));
+      rpCsv.push(['', 'الإجمالي', '', '', r.totals.period_debit, r.totals.period_credit, r.totals.closing_debit, r.totals.closing_credit]);
+    } else if (rpKind === 'is') {
+      const r = await api('/reports/income-statement' + (qs ? '?' + qs : ''));
+      const rows = r.lines || [];
+      rpCsv = [['البند', 'المبلغ']];
+      $('#rp-out').innerHTML = `<div class="card">
+        <div class="section-title" style="margin:0;padding:12px 14px 4px">قائمة الدخل <small>من ${bdi(r.period.start_date)} إلى ${bdi(r.period.end_date)}</small></div>
+        <div class="table-wrap"><table class="data">
+          <thead><tr><th>البند</th><th>المبلغ</th></tr></thead>
+          <tbody>${rows.map(x => `<tr${['gross', 'net'].includes(x.section) ? ' style="font-weight:700"' : ''}>
+            <td>${esc(x.label)}</td><td class="num">${fmt(x.amount)}</td></tr>`).join('') || '<tr><td colspan="2">لا توجد بيانات</td></tr>'}</tbody>
+        </table></div></div>`;
+      rows.forEach(x => rpCsv.push([x.label, x.amount]));
+    } else {
+      const q = pid ? ('period_id=' + pid) : (to ? ('as_of=' + to) : '');
+      const r = await api('/reports/balance-sheet' + (q ? '?' + q : ''));
+      const rows = r.rows || [];
+      rpCsv = [['القسم', 'الكود', 'البند', 'المبلغ']];
+      $('#rp-out').innerHTML = `<div class="card">
+        <div class="section-title" style="margin:0;padding:12px 14px 4px">الميزانية العمومية <small>كما في ${bdi(r.as_of)}</small></div>
+        <div class="table-wrap"><table class="data">
+          <thead><tr><th>البند</th><th>المبلغ</th></tr></thead>
+          <tbody>${rows.map(x => `<tr${x.level === 1 ? ' style="font-weight:700"' : ''}>
+            <td style="padding-inline-start:${6 + (x.level || 1) * 12}px">${esc(x.name)}</td>
+            <td class="num">${fmt(x.amount)}</td></tr>`).join('') || '<tr><td colspan="2">لا توجد بيانات</td></tr>'}</tbody>
+          <tfoot><tr><td>الفرق (يجب أن يكون صفرًا)</td><td class="num">${fmt(r.totals.difference)}</td></tr></tfoot>
+        </table></div></div>`;
+      rows.forEach(x => rpCsv.push([x.section, x.code, x.name, x.amount]));
+    }
+  } catch (e) {
+    $('#rp-out').innerHTML = `<div class="alert err">${esc(e.message)}</div>`;
+    rpCsv = null;
+  }
+}
+
+function exportCsv() {
+  if (!rpCsv) { toast('لا يوجد تقرير للتصدير', 'err'); return; }
+  const csv = '\uFEFF' + rpCsv.map(r => r.map(c => {
+    const v = c == null ? '' : String(c);
+    return /[",\n;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }).join(',')).join('\n');
+  const blob = new Blob([csv], {type: 'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `report-${rpKind}-${today()}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ============================================================
+   المستخدمون
+   ============================================================ */
+async function screenUsers() {
+  if (S.role !== 'admin') {
+    shell('settings', `<div class="title">المستخدمون</div>`, `<div class="alert err">إدارة المستخدمين لمدير النظام فقط.</div>`);
+    return;
+  }
+  shell('settings',
+    `<div class="title">المستخدمون <small>إضافة وتفعيل الحسابات</small></div>
+     <button class="btn sm" id="u-add">${ico.plus} مستخدم</button>`,
+    `<div id="ulist"><div class="card pad"><div class="skeleton"></div></div></div>`);
+  const rows = await api('/admin/users');
+  $('#ulist').innerHTML = `<div class="card table-wrap"><table class="data">
+    <thead><tr><th>المستخدم</th><th>الدور</th><th>الحالة</th></tr></thead>
+    <tbody>${rows.map(u => `<tr><td>${esc(u.username)}</td><td>${esc(ROLE_LABEL[u.role] || u.role)}</td>
+      <td>${u.is_active ? '<span class="chip posted">مفعّل</span>' : '<span class="chip muted">موقوف</span>'}</td></tr>`).join('')}</tbody>
+  </table></div>`;
+  $('#u-add').onclick = () => {
+    const host = document.createElement('div');
+    host.className = 'sheet';
+    host.innerHTML = `<form class="inner" id="usheet">
+      <div class="section-title" style="margin-top:0">مستخدم جديد</div>
+      <label class="field"><span>اسم المستخدم *</span><input name="username" required autocomplete="off"></label>
+      <label class="field"><span>كلمة المرور *</span><input name="password" type="password" required autocomplete="new-password"></label>
+      <label class="field"><span>الدور *</span><select name="role" required>
+        ${Object.entries(ROLE_LABEL).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+      <div class="btn-row" style="justify-content:flex-end">
+        <button type="button" class="btn ghost" id="u-cancel">إلغاء</button>
+        <button class="btn" type="submit">حفظ</button>
+      </div></form>`;
+    document.body.appendChild(host);
+    $('#u-cancel').onclick = () => host.remove();
+    $('#usheet').onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await api('/admin/users', {method: 'POST', body: {username: f.username.value.trim(), password: f.password.value, role: f.role.value}});
+        host.remove(); toast('تمت إضافة المستخدم'); route();
+      } catch (e2) { toast(e2.message, 'err'); }
+    };
+  };
+}
+
+/* ============================================================
+   الإعدادات
+   ============================================================ */
+function screenSettings() {
+  shell('settings', `<div class="title">الإعدادات <small>الحساب والنظام</small></div>`, `
+    <div class="card pad">
+      <div class="section-title" style="margin-top:0">حسابي</div>
+      <ul class="list-plain">
+        <li><span>المستخدم</span><b>${esc(S.me?.username || '')}</b></li>
+        <li><span>الدور</span><b>${esc(ROLE_LABEL[S.role] || S.role)}</b></li>
+      </ul>
+      <div class="btn-row" style="margin-top:12px">
+        ${S.role === 'admin' ? `<a class="btn soft" href="#/users">${ico.users} إدارة المستخدمين</a>` : ''}
+        <button class="btn ghost" id="set-logout">${ico.logout} خروج</button>
+      </div>
+    </div>
+    <div class="card pad" style="margin-top:12px">
+      <div class="section-title" style="margin-top:0">عن النظام</div>
+      <ul class="list-plain">
+        <li><span>الشركة</span><b>ALFAGR Medical</b></li>
+        <li><span>الإصدار</span><b>النسخة المدموجة — المرحلة 1</b></li>
+        <li><span>الاستضافة</span><b>Render</b></li>
+      </ul>
+    </div>`);
+  $('#set-logout').onclick = logout;
+}
+
+/* ============================================================
+   بدء التشغيل
+   ============================================================ */
+async function boot() {
+  if (!S.token) return loginScreen();
+  try {
+    S.look = await api('/api/lookups');
+    S.role = S.look.role;
+    S.me = {username: sessionStorage.getItem('alfagr-user') || ''};
+    if (!S.me.username) {
+      // اسم المستخدم غير متاح من الـlookups؛ نعرضه من شاشة الدخول إن وُجد
+      S.me.username = S.role === 'admin' ? 'admin' : (sessionStorage.getItem('alfagr-user') || 'مستخدم');
+    }
+    if (!location.hash) location.hash = '#/';
+    route();
+  } catch (e) {
+    loginScreen(e.message);
+  }
+}
+
+/* حفظ اسم المستخدم بعد الدخول لعرضه في الشريط */
+const _api = api;
+window.addEventListener('DOMContentLoaded', boot);
