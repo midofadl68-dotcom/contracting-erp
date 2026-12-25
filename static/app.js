@@ -2289,22 +2289,23 @@ async function screenSales() {
   const t = d.totals || {};
   shell('sales', `<div class="title">المبيعات والعملاء <small>أرصدة العملاء والمستخلصات المفوترة</small></div>`,
     `<div class="kpis">
-      ${kpi('المستحق على العملاء', bdi(fmt(t.balance)), 'رصيد 122 بعد التحصيل', ico.cash, t.balance > 0 ? 'warn' : '')}
+      ${kpi('المستحق على العملاء', bdi(fmt(t.receivable)), 'مستخلصات غير محصّلة (12201)', ico.cash, t.receivable > 0 ? 'warn' : '')}
+      ${kpi('محتجزات لدى العملاء', bdi(fmt(t.retention)), 'تُسترد بعد الضمان (12202)', ico.clock)}
       ${kpi('إجمالي المفوتر', bdi(fmt(t.invoiced)), 'إيراد مستخلصات مرحّل', ico.trend)}
       ${kpi('المحصَّل', bdi(fmt(t.collected)), 'من العملاء', ico.check, 'ok')}
     </div>
     <div class="section-title">العملاء</div>
     <div class="card table-wrap" style="margin-bottom:12px"><table class="data docs-table">
-      <thead><tr><th>العميل</th><th class="hide-sm">الهاتف</th><th>المستحق</th><th>المفوتر</th>
-        <th class="hide-sm">المحصَّل</th><th class="hide-sm">آخر حركة</th><th class="hide-sm">مشروعات</th></tr></thead>
+      <thead><tr><th>العميل</th><th class="hide-sm">الهاتف</th><th>المستحق</th><th class="hide-sm">محتجزات</th>
+        <th>المفوتر</th><th class="hide-sm">المحصَّل</th><th class="hide-sm">آخر حركة</th></tr></thead>
       <tbody>${(d.customers || []).map(c => `<tr class="cus-row" data-id="${c.id}" style="cursor:pointer">
         <td>${esc(c.name)}</td>
         <td class="hide-sm">${bdi(c.phone || '—')}</td>
-        <td class="num"><b>${bdi(fmt(c.balance))}</b></td>
+        <td class="num"><b>${bdi(fmt(c.receivable))}</b></td>
+        <td class="num hide-sm">${bdi(fmt(c.retention))}</td>
         <td class="num">${bdi(fmt(c.invoiced))}</td>
         <td class="num hide-sm">${bdi(fmt(c.collected))}</td>
         <td class="hide-sm">${bdi(fmtDate(c.last_move))}</td>
-        <td class="hide-sm">${c.projects}</td>
       </tr>`).join('')}</tbody></table></div>
     <div id="cus-stmt"></div>
     <div class="section-title">فواتير البيع (المستخلصات) ${bdi(salesState.from)} → ${bdi(salesState.to)}</div>

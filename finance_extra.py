@@ -692,6 +692,12 @@ def install(app):
             "SELECT p.id, p.name, p.phone, p.tax_id, "
             "  coalesce((SELECT sum(l.debit - l.credit) FROM journal_line l "
             "     JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "     WHERE l.party_id=p.id AND l.account_code='12201'), 0) AS receivable, "
+            "  coalesce((SELECT sum(l.debit - l.credit) FROM journal_line l "
+            "     JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "     WHERE l.party_id=p.id AND l.account_code='12202'), 0) AS retention, "
+            "  coalesce((SELECT sum(l.debit - l.credit) FROM journal_line l "
+            "     JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
             "     WHERE l.party_id=p.id AND l.account_code LIKE '122%'), 0) AS balance, "
             "  coalesce((SELECT sum(dl.qty*dl.unit_price) FROM document dd "
             "     JOIN project pj ON pj.id=dd.project_id "
@@ -710,6 +716,8 @@ def install(app):
             "  (SELECT 1 FROM void_record v WHERE v.kind='party' AND v.ref_id=p.id) "
             "ORDER BY p.name").fetchall()
         totals = {"balance": sum(float(r["balance"]) for r in rows),
+                  "receivable": sum(float(r["receivable"]) for r in rows),
+                  "retention": sum(float(r["retention"]) for r in rows),
                   "invoiced": sum(float(r["invoiced"]) for r in rows),
                   "collected": sum(float(r["collected"]) for r in rows)}
         return {"customers": rows, "totals": totals}
