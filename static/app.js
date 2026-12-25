@@ -619,6 +619,7 @@ function renderWizard() {
         <td class="num">${bdi(fmt(l.contract_qty))}</td>
         <td class="num">${bdi(fmt(l.prev_qty || 0))}</td>
         <td class="num"><input type="number" min="0" step="0.001" style="width:110px" data-f="qty" data-i="${i}" value="${esc(l.qty)}"></td>
+        <td class="num"><input type="number" min="0" step="0.001" style="width:100px" data-f="tashwinat" data-i="${i}" value="${esc(l.tashwinat ?? '')}"></td>
         <td class="num">${bdi(fmt(l.unit_price))}</td>
         <td class="num">${bdi(fmt((+l.qty || 0) * (+l.unit_price || 0)))}</td>
       </tr>` : m.lines === 'jv' ? `
@@ -649,7 +650,7 @@ function renderWizard() {
     body = `<div class="card pad">
       <div class="section-title" style="margin-top:0">${boqMode ? 'بيان الأعمال (من المقايسة)' : 'البنود'}</div>
       ${boqMode ? `<div class="table-wrap"><table class="data">
-        <thead><tr><th>بيان البند</th><th>الكمية التعاقدية</th><th>المنفذ سابقًا</th><th>المنفذ حاليًا</th><th>سعر الوحدة</th><th>القيمة الحالية</th></tr></thead>
+        <thead><tr><th>بيان البند</th><th>الكمية التعاقدية</th><th>المنفذ سابقًا</th><th>المنفذ حاليًا</th><th>التشوينات</th><th>سعر الوحدة</th><th>القيمة الحالية</th></tr></thead>
         <tbody>${rows}</tbody></table></div>` : rows}
       <div class="btn-row">
         ${boqMode ? '' : `<button class="btn soft" id="addline">${ico.plus} إضافة بند</button>`}
@@ -760,7 +761,7 @@ async function saveWizard() {
         return {type_code: d.type_code, rate: +d.rate || 0, base_amount: gross, prev_amount: prev,
                 cur_amount: cur, total_amount: prev + cur};
       })
-      .filter(d => d.cur_amount || d.prev_amount);
+      .filter(d => true);
   }
   if (m.amount) body.lines.push({qty: 1, unit_price: +W.header.amount});
   else W.lines.forEach(l => {
@@ -774,6 +775,7 @@ async function saveWizard() {
         row.cur_qty = +l.qty || 0;
         row.prev_qty = +l.prev_qty || 0;
         row.total_qty = (+l.prev_qty || 0) + (+l.qty || 0);
+        if (l.tashwinat !== '' && l.tashwinat != null) row.tashwinat = +l.tashwinat;
         row.prev_pct = +l.contract_qty ? Math.round(((+l.prev_qty || 0) / +l.contract_qty) * 10000) / 100 : 0;
         row.cur_pct = +l.contract_qty ? Math.round((((+l.prev_qty || 0) + (+l.qty || 0)) / +l.contract_qty) * 10000) / 100 : 0;
       }
@@ -1474,7 +1476,14 @@ function printIpc(d, x) {
     <td>${bdi(fmt((+l.prev_qty || 0) * (+l.unit_price || 0) + (+l.qty || 0) * (+l.unit_price || 0)))}</td>
   </tr>`).join('');
 
-  const dedRows = deds.map(t => `<tr>
+  const allTypes = (S.look?.deduction_types || []).slice();
+  const merged = allTypes.length
+    ? allTypes.map(t => deds.find(x => x.type_code === t.code) || {
+        type_code: t.code, type_name: t.name, calc: t.calc, rate: t.rate,
+        prev_amount: 0, cur_amount: 0, total_amount: 0
+      })
+    : deds;
+  const dedRows = merged.map(t => `<tr>
     <td class="txt">${esc(t.type_name)}</td>
     <td>${t.calc === 'percent' ? bdi(t.rate) + '%' : 'مبلغ ثابت'}</td>
     <td>${+t.prev_amount ? bdi(fmt(t.prev_amount)) : '—'}</td>
@@ -1512,9 +1521,9 @@ function printIpc(d, x) {
       <thead><tr><th>الاستقطاعات</th><th>النسبة</th><th>سابق</th><th>حالي</th><th>كلي</th></tr></thead>
       <tbody>${dedRows || '<tr><td colspan="5">لا توجد استقطاعات</td></tr>'}
         <tr class="ps-total"><td colspan="2">إجمالي الاستقطاعات</td>
-          <td>${bdi(fmt(deds.reduce((s, t) => s + (+t.prev_amount || 0), 0)))}</td>
-          <td>${bdi(fmt(dedTotal))}</td>
-          <td>${bdi(fmt(deds.reduce((s, t) => s + (+t.total_amount || 0), 0)))}</td></tr>
+          <td>${bdi(fmt(merged.reduce((s, t) => s + (+t.prev_amount || 0), 0)))}</td>
+          <td>${bdi(fmt(merged.reduce((s, t) => s + (+t.cur_amount || 0), 0)))}</td>
+          <td>${bdi(fmt(merged.reduce((s, t) => s + (+t.total_amount || 0), 0)))}</td></tr>
       </tbody>
     </table>
     <div class="ps-net">صافي المستحق: <b>${bdi(fmt(net))}</b> ج.م</div>
