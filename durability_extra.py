@@ -79,18 +79,21 @@ def build_dump(db) -> tuple[bytes, int, int]:
     # أعمدة تشير إلى نفس الجدول (مثل account.parent_code): تُدخل NULL ثم تُحدَّث بعد الإدخال
     self_fks: dict[str, list[tuple[str, str]]] = {}
     for r in db.execute(
-        "SELECT tc.table_name AS tbl, kcu.column_name AS col, ccu.column_name AS ref_col "
-        "FROM information_schema.table_constraints tc "
-        "JOIN information_schema.key_column_usage kcu ON kcu.constraint_name = tc.constraint_name "
-        "JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name "
-        "WHERE tc.constraint_type='FOREIGN KEY' AND tc.table_schema='public' "
-        "  AND tc.table_name = ccu.table_name").fetchall():
+        "SELECT c.conrelid::regclass::text AS tbl, a.attname AS col, af.attname AS ref_col "
+        "FROM pg_constraint c "
+        "JOIN LATERAL unnest(c.conkey) WITH ORDINALITY k(attnum, ord) ON true "
+        "JOIN LATERAL unnest(c.confkey) WITH ORDINALITY f(attnum, ord) ON f.ord = k.ord "
+        "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum "
+        "JOIN pg_attribute af ON af.attrelid = c.confrelid AND af.attnum = f.attnum "
+        "WHERE c.contype = 'f' AND c.conrelid = c.confrelid "
+        "  AND c.connamespace = 'public'::regnamespace").fetchall():
         self_fks.setdefault(r["tbl"], []).append((r["col"], r["ref_col"]))
     pks: dict[str, str] = {}
     for r in db.execute(
-        "SELECT kcu.table_name AS tbl, kcu.column_name AS col FROM information_schema.table_constraints tc "
-        "JOIN information_schema.key_column_usage kcu ON kcu.constraint_name = tc.constraint_name "
-        "WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema='public'").fetchall():
+        "SELECT c.relname AS tbl, a.attname AS col FROM pg_index i "
+        "JOIN pg_class c ON c.oid = i.indrelid "
+        "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] "
+        "WHERE i.indisprimary AND c.relnamespace = 'public'::regnamespace").fetchall():
         pks.setdefault(r["tbl"], r["col"])
 
     out = io.StringIO()
