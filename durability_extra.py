@@ -106,6 +106,8 @@ def build_dump(db) -> tuple[bytes, int, int]:
     out.write(f"-- تاريخ الإنشاء: {datetime.now().isoformat(timespec='seconds')}\n")
     out.write("-- الاستعادة: شغّل bootstrap (لإنشاء الجداول) ثم نفّذ هذا الملف.\n")
     out.write("-- ملاحظة: جدول backup مستثنى، والمرفقات (file_blob) مشمولة بمحتواها.\n")
+    out.write("-- تعطيل المشغلات أثناء الاستعادة (المستخدم المستعيد يجب أن يكون مالك القاعدة)\n")
+    out.write("SET session_replication_role = replica;\n")
     out.write("BEGIN;\n")
     # الحذف بالترتيب العكسي (الأبناء قبل الآباء) حتى لا تصطدم المفاتيح الأجنبية
     # بقاعدة فيها بيانات أصلية مثل جدول deduction_type المرتبط بشجرة الحسابات.
@@ -146,6 +148,7 @@ def build_dump(db) -> tuple[bytes, int, int]:
             out.write(f"SELECT setval(pg_get_serial_sequence('{t}','id'), "
                       f'coalesce((SELECT max(id) FROM "{t}"), 1));\n')
     out.write("\nCOMMIT;\n")
+    out.write("SET session_replication_role = origin;\n")
     data = out.getvalue().encode("utf-8")
     return data, len(ordered), row_total
 
