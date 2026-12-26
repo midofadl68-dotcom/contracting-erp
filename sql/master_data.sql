@@ -1064,3 +1064,45 @@ BEGIN
   END IF;
 END $$;
 COMMIT;
+
+-- ============================================================
+-- الضرائب: قواعد قابلة للتعديل من الواجهة + متابعة التقديم والسداد لكل فترة
+-- ============================================================
+BEGIN;
+ALTER TABLE tax_due_rule ADD COLUMN IF NOT EXISTS rate numeric(6,4);
+ALTER TABLE tax_due_rule ADD COLUMN IF NOT EXISTS due_days_after int;
+ALTER TABLE tax_due_rule ADD COLUMN IF NOT EXISTS payable_accounts text[];
+ALTER TABLE tax_due_rule ADD COLUMN IF NOT EXISTS offset_accounts  text[];
+ALTER TABLE tax_due_rule ADD COLUMN IF NOT EXISTS settle_account    text;
+
+-- قيم ابتدائية من الأنواع المعروفة (لا تُغيّر ما عدّله المستخدم)
+UPDATE tax_due_rule SET payable_accounts = ARRAY['21301'], offset_accounts = ARRAY['12501'] WHERE tax_key='VAT' AND payable_accounts IS NULL;
+UPDATE tax_due_rule SET payable_accounts = ARRAY['21302'], offset_accounts = ARRAY['12502'] WHERE tax_key='WITHHOLD' AND payable_accounts IS NULL;
+UPDATE tax_due_rule SET payable_accounts = ARRAY['21303'], offset_accounts = ARRAY[]::text[] WHERE tax_key='PAYROLL' AND payable_accounts IS NULL;
+UPDATE tax_due_rule SET payable_accounts = ARRAY['21306'], offset_accounts = ARRAY[]::text[] WHERE tax_key='SOCIAL' AND payable_accounts IS NULL;
+UPDATE tax_due_rule SET payable_accounts = ARRAY['21304'], offset_accounts = ARRAY[]::text[] WHERE tax_key='STAMP' AND payable_accounts IS NULL;
+UPDATE tax_due_rule SET payable_accounts = ARRAY['21305'], offset_accounts = ARRAY[]::text[] WHERE tax_key='INCOME' AND payable_accounts IS NULL;
+UPDATE tax_due_rule SET rate = 0.14 WHERE tax_key='VAT' AND rate IS NULL;
+
+CREATE TABLE IF NOT EXISTS tax_filing (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  tax_key      text NOT NULL REFERENCES tax_due_rule(tax_key),
+  period_start date NOT NULL,
+  period_end   date NOT NULL,
+  filed_on     date,
+  receipt_no   text,
+  paid_on      date,
+  amount_paid  numeric(18,2),
+  notes        text,
+  created_by   text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tax_key, period_start, period_end)
+);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON tax_filing TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE tax_filing_id_seq TO erp_api';
+  END IF;
+END $$;
+COMMIT;

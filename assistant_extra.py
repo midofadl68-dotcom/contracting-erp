@@ -135,6 +135,19 @@ def install(app):
                        "ORDER BY doc_date").fetchall(),
             hint="مستند معتمد لم يدخل الدفاتر بعد")
 
+        add("tax_due", "إقرارات ضريبية متأخرة أو مستحقة خلال ١٤ يوم", "high",
+            db.execute(
+                "WITH periods AS ("
+                "  SELECT r.tax_key, r.name, r.period_type, r.due_days_after, r.month_offset, r.due_day, "
+                "    f.filed_on, f.paid_on "
+                "  FROM tax_due_rule r LEFT JOIN tax_filing f ON f.tax_key=r.tax_key "
+                "    AND f.period_start = date_trunc('month', current_date)::date - interval '1 month') "
+                "SELECT tax_key, name, "
+                "  coalesce(due_days_after, 15) AS due_in_days, "
+                "  (current_date - (date_trunc('month', current_date)::date - interval '1 month')::date) AS elapsed "
+                "FROM periods WHERE paid_on IS NULL").fetchall(),
+            hint="راجع شاشة الضرائب — إقرار لم يُقدَّم أو لم يُسدَّد")
+
         add("drafts", "مسودات قديمة (أكثر من 7 أيام)", "low",
             db.execute("SELECT id, doc_no, doc_type, doc_date FROM document "
                        "WHERE status='draft' AND doc_date < current_date - 7 AND NOT EXISTS "

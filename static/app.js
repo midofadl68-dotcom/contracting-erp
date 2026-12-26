@@ -1724,7 +1724,8 @@ async function screenAccounts() {
    الضرائب
    ============================================================ */
 const taxState = {year: new Date().getFullYear(), open: null, lines: null};
-const TAX_ST = {settled: ['posted', 'مسدد'], due: ['approved', 'مستحق'], late: ['draft', 'متأخر'], none: ['muted', 'لا حركة']};
+const TAX_ST = {settled: ['posted', 'مسدد'], due: ['approved', 'مستحق'], late: ['draft', 'متأخر'],
+  filed: ['draft', 'مقدم'], paid: ['posted', 'مسدد'], none: ['muted', 'لا حركة']};
 const taxChip = st => { const [c, l] = TAX_ST[st] || ['muted', st]; return `<span class="chip ${c}">${l}</span>`; };
 const mLabel = v => { const [y, m] = String(v).split('-'); return `${m}/${y}`; };
 
@@ -1738,11 +1739,24 @@ async function screenTax(kind) {
   const dueList = types.flatMap(t => t.periods.filter(p => p.status === 'due')
     .map(p => ({...p, name: t.name, key: t.key}))).sort((a, b) => a.due_date.localeCompare(b.due_date));
   const outstanding = types.reduce((s, t) => s + Math.max(0, t.outstanding), 0);
+  let alerts = {alerts: [], overdue: 0, soon: 0};
+  try { alerts = await api('/api/tax/alerts?days=14'); } catch (e) {}
+  const alertBox = alerts.alerts.length ? `<div class="card pad" style="margin-bottom:10px">
+      <div class="section-title" style="margin-top:0">تنبيهات الاستحقاق
+        <small>${alerts.overdue} متأخر • ${alerts.soon} خلال ١٤ يوم</small></div>
+      ${alerts.alerts.slice(0, 8).map(a => `<div class="row-item" style="display:flex;gap:8px;align-items:center;padding:6px 0;flex-wrap:wrap">
+        <span class="chip ${a.status === 'late' ? 'draft' : 'approved'}">${a.status === 'late' ? 'متأخر' : 'قريب'}</span>
+        <b>${esc(a.name)}</b>
+        <span class="tag">${bdi(fmtDate(a.from))} — ${bdi(fmtDate(a.to))}</span>
+        <span class="tag">الاستحقاق ${bdi(fmtDate(a.due_date))}${a.days_left < 0 ? ' (متأخر ' + Math.abs(a.days_left) + ' يوم)' : ' (باقي ' + a.days_left + ' يوم)'}</span>
+        <span class="tag">الرصيد ${bdi(fmt(a.balance))}</span>
+      </div>`).join('')}
+    </div>` : '';
 
   shell('tax', `<div class="title">الضرائب <small>الإقرارات والمستحق وتاريخ الاستحقاق</small></div>
     <div class="btn-row"><label class="field" style="margin:0;min-width:110px"><span>السنة</span>
       <select id="tax-year">${years.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></label></div>`,
-    `<div class="kpis">
+    `${alertBox}<div class="kpis">
       ${kpi('إجمالي المستحق', bdi(fmt(outstanding)), 'على كل أنواع الضرائب', ico.cash, outstanding > 0 ? 'warn' : '')}
       ${kpi('إقرارات متأخرة', String(lateList.length), lateList.map(t => t.name).join('، ') || 'لا يوجد', ico.clock, lateList.length ? 'bad' : '')}
       ${kpi('أقرب استحقاق', dueList[0] ? bdi(fmtDate(dueList[0].due_date)) : '—', dueList[0] ? dueList[0].name : 'لا يوجد مستحق', ico.trend)}
@@ -1755,12 +1769,19 @@ async function screenTax(kind) {
       <div class="tag">الاستحقاق: ${cur.rule.period_type === 'monthly' ? 'شهري' : cur.rule.period_type === 'quarterly' ? 'ربع سنوي' : 'سنوي'}
         — يوم ${cur.rule.due_day || 'آخر الشهر'} بعد ${cur.rule.month_offset} شهر</div>
       ${cur.rule.notes ? `<div class="tag" style="margin-top:6px">${esc(cur.rule.notes)}</div>` : ''}
-      <div class="tag" style="margin-top:6px">الحسابات: ${cur.accounts.payable.map(c => bdi(c)).join('، ')}${cur.accounts.offset.length ? ' — مقابل: ' + cur.accounts.offset.map(c => bdi(c)).join('، ') : ''}</div>
+      <div class="tag" style="margin-top:6px">الحسابات: ${cur.accounts.payable.map(c => bdi(c)).join('، ')}${cur.accounts.offset.length ? ' — مقابل: ' + cur.accounts.offset.map(c => bdi(c)).join('، ') : ''}
+        ${cur.rule.rate ? ' — النسبة: ' + (Number(cur.rule.rate) * 100).toFixed(2) + '%' : ''}
+        ${cur.rule.due_days_after ? ' — الاستحقاق بعد ' + cur.rule.due_days_after + ' يوم من نهاية الفترة' : ''}</div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn sm soft" id="tax-rule-edit">تعديل القاعدة والحسابات</button>
+      </div>
+      <div id="tax-rule-form"></div>
     </div>
     ${cur.has_data ? '' : `<div class="alert" style="margin-bottom:10px">لا توجد قيود على حسابات هذا الإقرار بعد — الإقرار يظهر بأصفار.
+      ${cur.reason ? '<br><b>' + esc(cur.reason) + '</b>' : ''}
       ${cur.needs.length ? '<br>المطلوب في الموديل: ' + cur.needs.map(esc).join(' • ') : ''}</div>`}
     <div class="card table-wrap"><table class="data docs-table">
-      <thead><tr><th>الفترة</th><th>الاستحقاق</th><th>المستحق عن الفترة</th><th class="hide-sm">المسدد</th><th>الرصيد</th><th>الحالة</th></tr></thead>
+      <thead><tr><th>الفترة</th><th>الاستحقاق</th><th>المستحق عن الفترة</th><th class="hide-sm">المسدد</th><th>الرصيد</th><th>الحالة</th><th>الإقرار</th></tr></thead>
       <tbody>${cur.periods.map((p, i) => `<tr class="tax-row" data-i="${i}" style="cursor:pointer">
         <td>${bdi(mLabel(p.from))}${cur.rule.period_type !== 'monthly' ? ' — ' + bdi(mLabel(p.to)) : ''}</td>
         <td>${bdi(fmtDate(p.due_date))}</td>
@@ -1768,11 +1789,18 @@ async function screenTax(kind) {
         <td class="num hide-sm">${bdi(fmt(p.paid))}</td>
         <td class="num"><b>${bdi(fmt(p.balance))}</b></td>
         <td>${taxChip(p.status)}</td>
+        <td style="white-space:nowrap">${p.filing ? `<span class="chip-inline">${p.filing.filed_on ? 'مقدم' : ''}${p.filing.paid_on ? ' / مسدد' : ''}</span>` : ''}
+          <button class="btn sm soft" data-file="${i}">${p.filing ? 'تعديل' : 'تسجيل'}</button></td>
       </tr>`).join('')}</tbody>
     </table></div>
     <div id="tax-detail" style="margin-top:12px"></div>`);
 
   $('#tax-year').onchange = e => { taxState.year = +e.target.value; route(); };
+  if ($('#tax-rule-edit')) $('#tax-rule-edit').onclick = () => taxRuleForm(cur);
+  $$('[data-file]').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    taxFilingForm(cur, cur.periods[+b.dataset.file]);
+  });
   $$('.tax-row').forEach(tr => tr.onclick = () => {
     const p = cur.periods[+tr.dataset.i];
     showTaxDetail(cur, p);
@@ -3718,6 +3746,100 @@ function planForm(row) {
   if (row) host.querySelector('#pa-del').onclick = async () => {
     if (!confirm('حذف النشاط؟')) return;
     try { await api('/api/plan/activities/' + row.id, {method: 'DELETE'}); toast('تم الحذف'); planLoad(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+/* ---------- نموذج تعديل قاعدة الضريبة ---------- */
+async function taxRuleForm(t) {
+  const host = $('#tax-rule-form');
+  if (!host) return;
+  let rules = [];
+  try { rules = (await api('/api/tax/rules')).rules || []; } catch (e) { toast(e.message, 'err'); return; }
+  const r = rules.find(x => x.tax_key === t.key) || {};
+  const acc = (arr) => (arr || []).join(', ');
+  host.innerHTML = `<div class="card pad" style="margin-top:8px;background:var(--bg)">
+    <div class="section-title" style="margin-top:0">قاعدة ${esc(t.name)}</div>
+    <div class="field-row">
+      <label class="field"><span>الدورة</span><select id="tr-period">
+        ${[['monthly', 'شهري'], ['quarterly', 'ربع سنوي'], ['annual', 'سنوي']].map(([v, l]) =>
+          `<option value="${v}" ${r.period_type === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>النسبة %</span><input id="tr-rate" type="number" step="0.01" min="0" max="100"
+        value="${r.rate ? (Number(r.rate) * 100).toFixed(2) : ''}"></label>
+      <label class="field"><span>الاستحقاق بعد (يوم من نهاية الفترة)</span><input id="tr-days" type="number" min="0" max="365"
+        value="${r.due_days_after != null ? r.due_days_after : ''}" placeholder="اتركه فارغًا لاستخدام يوم/شهر"></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>يوم الاستحقاق (0 = آخر الشهر)</span><input id="tr-due" type="number" min="0" max="31" value="${r.due_day != null ? r.due_day : 0}"></label>
+      <label class="field"><span>بعد كم شهر</span><input id="tr-offset" type="number" min="0" max="12" value="${r.month_offset != null ? r.month_offset : 1}"></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>حسابات المستحق (مفصولة بفاصلة)</span><input id="tr-pay" value="${esc(acc(r.payable_accounts))}"></label>
+      <label class="field"><span>حسابات المقابل/المدخلات</span><input id="tr-off" value="${esc(acc(r.offset_accounts))}"></label>
+      <label class="field"><span>حساب التسوية/السداد</span><input id="tr-settle" value="${esc(r.settle_account || '')}"></label>
+    </div>
+    <label class="field"><span>ملاحظات</span><input id="tr-notes" value="${esc(r.notes || '')}"></label>
+    <div class="btn-row">
+      <button class="btn sm" id="tr-save">${ico.check} حفظ القاعدة</button>
+      <button class="btn sm soft" id="tr-cancel">إلغاء</button>
+    </div></div>`;
+  const list = v => v.split(',').map(x => x.trim()).filter(Boolean);
+  host.querySelector('#tr-cancel').onclick = () => { host.innerHTML = ''; };
+  host.querySelector('#tr-save').onclick = async () => {
+    try {
+      await api('/api/tax/rules', {method: 'POST', body: {
+        tax_key: t.key,
+        period_type: host.querySelector('#tr-period').value,
+        due_day: +host.querySelector('#tr-due').value || 0,
+        month_offset: +host.querySelector('#tr-offset').value || 0,
+        due_days_after: host.querySelector('#tr-days').value === '' ? null : +host.querySelector('#tr-days').value,
+        rate: host.querySelector('#tr-rate').value === '' ? null : (+host.querySelector('#tr-rate').value / 100),
+        payable_accounts: list(host.querySelector('#tr-pay').value),
+        offset_accounts: list(host.querySelector('#tr-off').value),
+        settle_account: host.querySelector('#tr-settle').value || null,
+        notes: host.querySelector('#tr-notes').value || null}});
+      toast('تم حفظ قاعدة الضريبة'); route();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+/* ---------- نموذج تقديم/سداد إقرار لفترة ---------- */
+function taxFilingForm(t, p) {
+  const host = $('#tax-detail');
+  if (!host) return;
+  const f = p.filing || {};
+  host.innerHTML = `<div class="card pad">
+    <div class="section-title" style="margin-top:0">إقرار ${esc(t.name)} — ${bdi(fmtDate(p.from))} إلى ${bdi(fmtDate(p.to))}
+      <small>الاستحقاق ${bdi(fmtDate(p.due_date))} — الرصيد ${bdi(fmt(p.balance))}</small></div>
+    <div class="field-row">
+      <label class="field"><span>تاريخ التقديم</span><input id="tf-filed" type="date" value="${esc(fmtDate(f.filed_on) || '')}"></label>
+      <label class="field"><span>رقم الإيصال/المستند</span><input id="tf-receipt" value="${esc(f.receipt_no || '')}"></label>
+      <label class="field"><span>تاريخ السداد</span><input id="tf-paid" type="date" value="${esc(fmtDate(f.paid_on) || '')}"></label>
+      <label class="field"><span>المبلغ المسدد</span><input id="tf-amount" type="number" step="0.01" min="0" value="${f.amount_paid != null ? f.amount_paid : ''}"></label>
+    </div>
+    <label class="field"><span>ملاحظات</span><input id="tf-notes" value="${esc(f.notes || '')}"></label>
+    <div class="btn-row">
+      <button class="btn sm" id="tf-save">${ico.check} حفظ الإقرار</button>
+      ${f.id ? `<button class="btn sm soft" id="tf-del">حذف</button>` : ''}
+    </div>
+    <div id="tf-att"></div>
+  </div>`;
+  if (f.id) attachmentsPanel('tax_filing', f.id, '#tf-att');
+  host.querySelector('#tf-save').onclick = async () => {
+    const val = id => host.querySelector(id).value;
+    try {
+      await api('/api/tax/filings', {method: 'POST', body: {
+        tax_key: t.key, period_start: p.from, period_end: p.to,
+        filed_on: val('#tf-filed') || null, receipt_no: val('#tf-receipt') || null,
+        paid_on: val('#tf-paid') || null,
+        amount_paid: val('#tf-amount') === '' ? null : +val('#tf-amount'),
+        notes: val('#tf-notes') || null}});
+      toast('تم حفظ الإقرار'); route();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  if (f.id) host.querySelector('#tf-del').onclick = async () => {
+    if (!confirm('حذف بيانات الإقرار؟')) return;
+    try { await api('/api/tax/filings/' + f.id, {method: 'DELETE'}); toast('تم الحذف'); route(); }
     catch (e) { toast(e.message, 'err'); }
   };
 }

@@ -41,10 +41,23 @@ def _month_end(d: date) -> date:
 
 
 def _due_date(period_end: date, rule: dict) -> date:
+    if rule.get("due_days_after"):
+        return period_end + timedelta(days=int(rule["due_days_after"]))
     base = _add_months(period_end.replace(day=1), int(rule.get("month_offset") or 0))
     last = _month_end(base)
     day = int(rule.get("due_day") or 0) or last.day
     return date(base.year, base.month, min(day, last.day))
+
+
+def _accounts_for(rule: dict, key: str):
+    """حسابات النوع من القاعدة القابلة للتعديل، وإلا الافتراضية."""
+    pay = [c for c in (rule.get("payable_accounts") or []) if c]
+    off = [c for c in (rule.get("offset_accounts") or []) if c]
+    if not pay:
+        t = next((x for x in TAX_TYPES if x[0] == key), None)
+        if t:
+            pay, off = t[3], t[4]
+    return pay, off
 
 
 def _periods(year: int, period_type: str):
@@ -106,16 +119,17 @@ def install(app):
     from app import Session, require_finance
 
     # ================= الضرائب =================
-    @app.get("/api/tax/summary")
-    def tax_summary(year: int | None = None, s=Session):
-        db, user = s
-        require_finance(user)
-        year = year or date.today().year
+    def _compute_taxes(db, year: int):
         rules = {r["tax_key"]: r for r in db.execute("SELECT * FROM tax_due_rule").fetchall()}
-        codes = sorted({c for t in TAX_TYPES for c in t[3] + t[4]})
         start, end = date(year, 1, 1), date(year, 12, 31)
+        filings = {}
+        for f in db.execute("SELECT * FROM tax_filing WHERE period_start >= %s AND period_start <= %s",
+                            [start, end]).fetchall():
+            filings[(f["tax_key"], f["period_start"])] = f
 
-        def agg(lo: date, hi: date) -> dict:
+        def agg(codes, lo: date, hi: date) -> dict:
+            if not codes:
+                return {}
             rows = db.execute(
                 "SELECT l.account_code AS code, coalesce(sum(l.debit),0) AS dr, "
                 "  coalesce(sum(l.credit),0) AS cr FROM journal_line l "
@@ -124,11 +138,12 @@ def install(app):
                 [codes, lo, hi]).fetchall()
             return {r["code"]: (float(r["dr"]), float(r["cr"])) for r in rows}
 
-        prior = agg(date(1990, 1, 1), start - timedelta(days=1))
         today = date.today()
         taxes = []
-        for key, name, form, pay, off in TAX_TYPES:
+        for key, name, form, _pay0, _off0 in TAX_TYPES:
             rule = rules.get(key) or {"period_type": "monthly", "due_day": 15, "month_offset": 1}
+            pay, off = _accounts_for(rule, key)
+            prior = agg(sorted(set(pay + off)), date(1990, 1, 1), start - timedelta(days=1))
             balance = 0.0
             for c in pay:
                 dr, cr = prior.get(c, (0, 0))
@@ -138,7 +153,7 @@ def install(app):
                 balance -= dr - cr
             periods, any_data = [], abs(balance) > 0.005
             for ps, pe in _periods(year, rule["period_type"]):
-                a = agg(ps, pe)
+                a = agg(sorted(set(pay + off)), ps, pe)
                 outputs = sum(a.get(c, (0, 0))[1] for c in pay)
                 paid = sum(a.get(c, (0, 0))[0] for c in pay)
                 inputs = sum(a.get(c, (0, 0))[0] for c in off)
@@ -156,14 +171,136 @@ def install(app):
                     status = "late"
                 else:
                     status = "due"
+                f = filings.get((key, ps))
+                if f and f["paid_on"]:
+                    status = "paid"
+                elif f and f["filed_on"]:
+                    status = "filed"
                 periods.append({"from": ps, "to": pe, "due_date": due, "outputs": outputs,
                                 "inputs": inputs, "paid": paid, "net": outputs - inputs,
-                                "balance": balance, "status": status, "days_left": (due - today).days})
+                                "balance": balance, "status": status, "days_left": (due - today).days,
+                                "filing": f})
+            reason = None
+            if not any_data:
+                if key in ("PAYROLL", "SOCIAL"):
+                    reason = "مفيش مسير مرتب لسه — الرقم يتحسب أول ما قسم الرواتب يشتغل."
+                elif key == "WITHHOLD":
+                    reason = ("مفيش خصم وتحصيل مسجل: النظام بيخصم عند تحصيل المستخلصات. "
+                              "لو الموردين عندكم بيخصموا، سجّل الخصم على حساب 21302.")
             taxes.append({"key": key, "name": name, "form": form, "rule": rule,
                           "accounts": {"payable": pay, "offset": off}, "periods": periods,
-                          "outstanding": balance, "has_data": any_data,
+                          "outstanding": balance, "has_data": any_data, "reason": reason,
                           "needs": TAX_NEEDS.get(key, []) if not any_data else []})
-        return {"year": year, "today": today, "taxes": taxes}
+        return taxes
+
+    @app.get("/api/tax/summary")
+    def tax_summary(year: int | None = None, s=Session):
+        db, user = s
+        require_finance(user)
+        year = year or date.today().year
+        return {"year": year, "today": date.today(), "taxes": _compute_taxes(db, year)}
+
+    @app.get("/api/tax/alerts")
+    def tax_alerts(days: int = 14, s=Session):
+        """فترات مستحقة خلال المدة القادمة أو متأخرة — تُستخدم في شاشة الضرائب وفحص النظام."""
+        db, user = s
+        require_finance(user)
+        out = []
+        for year in (date.today().year - 1, date.today().year):
+            for t in _compute_taxes(db, year):
+                for p in t["periods"]:
+                    if p["status"] in ("paid", "none", "settled"):
+                        continue
+                    if p["status"] == "late" or (p["status"] in ("due", "filed") and p["days_left"] <= days):
+                        out.append({"key": t["key"], "name": t["name"], "from": p["from"], "to": p["to"],
+                                    "due_date": p["due_date"], "days_left": p["days_left"],
+                                    "status": p["status"], "balance": p["balance"]})
+        out.sort(key=lambda x: x["due_date"])
+        return {"alerts": out, "overdue": len([a for a in out if a["status"] == "late"]),
+                "soon": len([a for a in out if a["status"] != "late"])}
+
+    @app.get("/api/tax/rules")
+    def tax_rules(s=Session):
+        db, user = s
+        require_finance(user)
+        rows = db.execute("SELECT * FROM tax_due_rule ORDER BY tax_key").fetchall()
+        for r in rows:
+            pay, off = _accounts_for(r, r["tax_key"])
+            r["payable_accounts"] = pay
+            r["offset_accounts"] = off
+        return {"rules": rows}
+
+    class TaxRuleFull(BaseModel):
+        tax_key: str
+        period_type: Literal["monthly", "quarterly", "annual"]
+        due_day: int = Field(default=0, ge=0, le=31)
+        month_offset: int = Field(default=1, ge=0, le=12)
+        due_days_after: int | None = Field(default=None, ge=0, le=365)
+        rate: Decimal | None = Field(default=None, ge=0, le=1)
+        payable_accounts: list[str] = Field(default_factory=list)
+        offset_accounts: list[str] = Field(default_factory=list)
+        settle_account: str | None = Field(default=None, max_length=10)
+        notes: str | None = Field(default=None, max_length=300)
+
+    class FilingIn(BaseModel):
+        tax_key: str
+        period_start: date
+        period_end: date
+        filed_on: date | None = None
+        receipt_no: str | None = Field(default=None, max_length=80)
+        paid_on: date | None = None
+        amount_paid: Decimal | None = Field(default=None, ge=0)
+        notes: str | None = Field(default=None, max_length=500)
+
+    @app.post("/api/tax/rules")
+    def save_tax_rule_full(body: TaxRuleFull, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "تعديل قواعد الضرائب للمدير المالي أو مدير النظام")
+        for code in (body.payable_accounts + body.offset_accounts + ([body.settle_account] if body.settle_account else [])):
+            if not db.execute("SELECT 1 FROM account WHERE code=%s", [code]).fetchone():
+                raise HTTPException(400, f"حساب غير موجود: {code}")
+        db.execute(
+            "UPDATE tax_due_rule SET period_type=%s, due_day=%s, month_offset=%s, due_days_after=%s, "
+            "rate=%s, payable_accounts=%s, offset_accounts=%s, settle_account=%s, notes=%s WHERE tax_key=%s",
+            [body.period_type, body.due_day, body.month_offset, body.due_days_after, body.rate,
+             body.payable_accounts or None, body.offset_accounts or None, body.settle_account,
+             body.notes, body.tax_key])
+        return {"ok": True}
+
+    @app.get("/api/tax/filings")
+    def tax_filings(tax_key: str | None = None, s=Session):
+        db, user = s
+        require_finance(user)
+        rows = db.execute(
+            "SELECT f.*, (SELECT count(*) FROM file_blob b WHERE b.entity_type='tax_filing' AND b.entity_id=f.id) "
+            "  AS attachments FROM tax_filing f "
+            "WHERE (%s::text IS NULL OR f.tax_key=%s::text) ORDER BY f.period_start DESC LIMIT 200",
+            [tax_key, tax_key]).fetchall()
+        return {"filings": rows}
+
+    @app.post("/api/tax/filings", status_code=201)
+    def save_filing(body: FilingIn, s=Session):
+        db, user = s
+        require_finance(user)
+        row = db.execute(
+            "INSERT INTO tax_filing(tax_key, period_start, period_end, filed_on, receipt_no, paid_on, "
+            "amount_paid, notes, created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "ON CONFLICT (tax_key, period_start, period_end) DO UPDATE SET "
+            "  filed_on=excluded.filed_on, receipt_no=excluded.receipt_no, paid_on=excluded.paid_on, "
+            "  amount_paid=excluded.amount_paid, notes=excluded.notes RETURNING id",
+            [body.tax_key, body.period_start, body.period_end, body.filed_on, body.receipt_no,
+             body.paid_on, body.amount_paid, body.notes,
+             db.execute("SELECT username FROM app_user WHERE id=%s", [user["id"]]).fetchone()["username"]]).fetchone()
+        return {"id": row["id"]}
+
+    @app.delete("/api/tax/filings/{fid}")
+    def delete_filing(fid: int, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "حذف الإقرار للمدير المالي أو مدير النظام")
+        db.execute("DELETE FROM tax_filing WHERE id=%s", [fid])
+        return {"ok": True}
 
     @app.get("/api/tax/details")
     def tax_details(key: str, date_from: date, date_to: date, s=Session):

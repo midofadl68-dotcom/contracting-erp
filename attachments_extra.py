@@ -25,6 +25,7 @@ from pydantic import BaseModel
 MAX_FILE_BYTES = 15 * 1024 * 1024      # 15 ميجابايت للملف الواحد
 
 ENTITY_SQL = {
+    "tax_filing": "SELECT 1 FROM tax_filing WHERE id=%s",
     "tech_drawings": "SELECT 1 FROM tech_drawing WHERE id=%s",
     "tech_submittals": "SELECT 1 FROM tech_submittal WHERE id=%s",
     "tech_rfis": "SELECT 1 FROM tech_rfi WHERE id=%s",
@@ -39,6 +40,7 @@ ENTITY_SQL = {
     "tashwin":   "SELECT 1 FROM site_store_doc WHERE id=%s",
 }
 ENTITY_AR = {
+    "tax_filing": "إقرار ضريبي",
     "tech_drawings": "اللوحة", "tech_submittals": "الاعتماد", "tech_rfis": "الاستفسار",
     "tech_takeoff": "بند الحصر", "tech_correspondence": "المراسلة",
     "tech_material_requests": "طلب المواد", "tech_inspections": "طلب الفحص",
