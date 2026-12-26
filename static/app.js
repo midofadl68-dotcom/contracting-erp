@@ -2945,14 +2945,14 @@ async function mfgOrders() {
     </div>
     ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
       <thead><tr><th>الأمر</th><th>المنتج</th><th class="hide-sm">المشروع</th><th>مخطط</th>
-        <th class="hide-sm">مصروف</th><th class="hide-sm">مستلم</th><th>تحت التشغيل</th><th>الحالة</th></tr></thead>
+        <th class="hide-sm">مصروف</th><th>مستلم</th><th>تحت التشغيل</th><th>الحالة</th></tr></thead>
       <tbody>${rows.map(w => `<tr data-wo="${w.id}" style="cursor:pointer">
         <td>${bdi(w.wo_no)}${+w.drafts ? '<span class="chip-inline">مسودات</span>' : ''}</td>
         <td>${esc(w.product || w.product_code)}</td>
         <td class="hide-sm">${esc(w.project || '—')}</td>
         <td class="num">${bdi(fmt(w.planned_qty, 0))}</td>
-        <td class="num hide-sm">${bdi(fmt(w.issued_qty, 0))}</td>
-        <td class="num hide-sm">${bdi(fmt(w.produced_qty, 0))}</td>
+        <td class="num hide-sm">${bdi(fmt(w.issued_units, 0))}</td>
+        <td class="num">${bdi(fmt(w.produced_qty, 0))}</td>
         <td class="num">${bdi(fmt(w.wip_cost))}</td>
         <td>${w.is_closed ? '<span class="chip posted">مغلق</span>' : '<span class="chip approved">مفتوح</span>'}</td>
       </tr>`).join('')}</tbody></table></div>` : emptyState('لا توجد أوامر تشغيل', 'ابدأ من «أمر تشغيل» في الأعلى بعد تعريف قائمة مكونات')}
@@ -3023,8 +3023,8 @@ function mfgActionPanel(w) {
     const f = $('#mf-act-form');
     if (act === 'issue') {
       f.innerHTML = `<div class="field-row">
-        <label class="field"><span>الكمية (المتبقي ${fmt(Math.max(0, Number(w.planned_qty) - Number(w.issued_qty || 0)), 0)})</span>
-          <input id="af-qty" type="number" step="any" min="0.001" value="${Math.max(0, Number(w.planned_qty) - Number(w.issued_qty || 0))}"></label>
+        <label class="field"><span>الكمية (المتبقي ${fmt(Math.max(0, Number(w.planned_qty) - Number(w.issued_units || 0)), 0)})</span>
+          <input id="af-qty" type="number" step="any" min="0.001" value="${Math.max(0, Number(w.planned_qty) - Number(w.issued_units || 0))}"></label>
         <label class="field"><span>المخزن</span><select id="af-wh">${whOpts}</select></label></div>
         <button class="btn sm" id="af-go">${ico.check} إنشاء إذن صرف (مسودة)</button>`;
       f.querySelector('#af-go').onclick = async () => {

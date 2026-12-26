@@ -172,6 +172,10 @@ def install(app):
                    w.wip_cost, w.is_closed, w.project_id, p.name AS project,
                    coalesce((SELECT sum(l.qty) FROM document_line l JOIN document d ON d.id=l.document_id
                               WHERE l.work_order_id=w.id AND d.doc_type='ISSUE' AND d.status='posted'),0) AS issued_qty,
+                   coalesce((SELECT min(l.qty / nullif(b.qty_per_unit,0)) FROM document_line l
+                              JOIN document d ON d.id=l.document_id
+                              JOIN bom b ON b.product_code=w.product_code AND b.component_code=l.item_code
+                              WHERE l.work_order_id=w.id AND d.doc_type='ISSUE' AND d.status='posted'),0) AS issued_units,
                    coalesce((SELECT sum(l.qty) FROM document_line l JOIN document d ON d.id=l.document_id
                               WHERE l.work_order_id=w.id AND d.doc_type='MFG_RECEIPT' AND d.status='posted'),0) AS produced_qty,
                    coalesce((SELECT sum(l.qty*l.unit_price) FROM document_line l JOIN document d ON d.id=l.document_id
@@ -210,9 +214,13 @@ def install(app):
         if not wh:
             raise HTTPException(400, "لا يوجد مخزن")
         issued = db.execute("""
-            SELECT coalesce(sum(l.qty),0) AS q FROM document_line l JOIN document d ON d.id=l.document_id
-             WHERE l.work_order_id=%s AND d.doc_type='ISSUE' AND d.status IN ('draft','approved','posted')""",
-            [wo_id]).fetchone()["q"]
+            SELECT coalesce(min(l.qty / nullif(b.qty_per_unit,0)),0) AS q
+              FROM document_line l
+              JOIN document d ON d.id=l.document_id
+              JOIN bom b ON b.product_code=%s AND b.component_code=l.item_code
+             WHERE l.work_order_id=%s AND d.doc_type='ISSUE'
+               AND d.status IN ('draft','approved','posted')""",
+            [w["product_code"], wo_id]).fetchone()["q"]
         remaining = Decimal(w["planned_qty"]) - Decimal(issued)
         qty = Decimal(body.qty) if body.qty else remaining
         if qty <= 0:
