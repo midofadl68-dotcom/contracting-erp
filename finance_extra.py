@@ -718,7 +718,8 @@ def install(app):
         require_finance(user)
         rows = db.execute(
             "SELECT g.*, p.name AS project_name, b.name AS bank_name, "
-            "  (g.expiry_date - current_date) AS days_left "
+            "  (g.expiry_date - current_date) AS days_left, "
+            "  (SELECT count(*) FROM file_blob f WHERE f.entity_type='guarantee' AND f.entity_id=g.id) AS attachments "
             "FROM guarantee g LEFT JOIN project p ON p.id=g.project_id "
             "LEFT JOIN party b ON b.id=g.bank_id "
             "WHERE (%s::int IS NULL OR g.project_id=%s::int) "

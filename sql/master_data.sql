@@ -946,3 +946,19 @@ BEGIN
 END $$;
 
 COMMIT;
+
+-- ============================================================
+-- المرفقات: ربط ملفات file_blob بأي مستند أو كيان (قيد، مستخلص، عقد، ضمان، شحنة، تشوينات)
+-- ============================================================
+BEGIN;
+ALTER TABLE file_blob ADD COLUMN IF NOT EXISTS entity_type text;
+ALTER TABLE file_blob ADD COLUMN IF NOT EXISTS entity_id   bigint;
+CREATE INDEX IF NOT EXISTS file_blob_entity_idx ON file_blob(entity_type, entity_id);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON file_blob TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE file_blob_id_seq TO erp_api';
+  END IF;
+END $$;
+COMMIT;

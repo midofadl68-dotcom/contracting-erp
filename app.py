@@ -695,7 +695,8 @@ def documents(s=Session):
         "     JOIN document sd ON sd.id=sl.document_id WHERE dl.document_id=d.id LIMIT 1) AS source_doc_no, "
         "  (SELECT sd.id FROM document_line dl JOIN document_line sl ON sl.id=dl.source_line "
         "     JOIN document sd ON sd.id=sl.document_id WHERE dl.document_id=d.id LIMIT 1) AS source_doc_id, "
-        "  u.username AS created_by "
+        "  u.username AS created_by, "
+        "  (SELECT count(*) FROM file_blob f WHERE f.entity_type='document' AND f.entity_id=d.id) AS attachments "
         "FROM document d LEFT JOIN project p ON p.id=d.project_id "
         "LEFT JOIN party pt ON pt.id=d.party_id LEFT JOIN app_user u ON u.id=d.created_by "
         "WHERE (%s OR d.created_by=%s) AND NOT EXISTS "
@@ -963,11 +964,13 @@ import finance_extra
 import durability_extra
 import assistant_extra
 import manufacturing_extra
+import attachments_extra
 
 finance_extra.install(app)
 durability_extra.install(app)
 assistant_extra.install(app)
 manufacturing_extra.install(app)
+attachments_extra.install(app)
 
 # يجب أن يبقى آخر سطر حتى لا يحجب مسارات الـ API
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

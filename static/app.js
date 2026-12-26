@@ -181,7 +181,12 @@ function route() {
   const [a, b] = parts;
   try {
     if (!a) return screenDashboard();
-    if (a === 'documents' && b) return screenDocDetail(b);
+    if (a === 'documents' && b) return screenDocDetail(b).then(() => {
+      const host = document.createElement('div');
+      host.id = 'att-document';
+      const view = document.getElementById('view');
+      if (view) { view.appendChild(host); attachmentsPanel('document', +b, host); }
+    });
     if (a === 'documents') return screenDocuments();
     if (a === 'new') return screenDocForm(null, b);
     if (a === 'purchasing') return screenPurchasing(b || 'PR');
@@ -840,13 +845,21 @@ async function screenProjects() {
       <div class="btn-row" style="margin-top:8px">
         ${p.contract_status !== 'approved' && canApproveContract ? `<button class="btn sm" data-approve-contract="${p.id}">${ico.check} اعتماد العقد</button>` : ''}
         ${S.look.can_edit_master ? `<button class="btn sm ghost" data-edit-project="${p.id}">${ico.edit} تعديل</button>` : ''}
+        <button class="btn sm soft" data-att-contract="${p.id}">مرفقات العقد</button>
       </div>
+      <div id="att-contract-${p.id}"></div>
     </div>`).join('')}</div>`;
   $$('#plist [data-approve-contract]').forEach(b => b.onclick = async () => {
     try { await api(`/projects/${b.dataset.approveContract}/approve-contract`, {method: 'POST'}); toast('تم اعتماد العقد'); route(); }
     catch (e) { toast(e.message, 'err'); }
   });
   $$('#plist [data-edit-project]').forEach(b => b.onclick = () => location.hash = '#/master/projects');
+  $$('#plist [data-att-contract]').forEach(b => b.onclick = () => {
+    const box = document.getElementById('att-contract-' + b.dataset.attContract);
+    if (box && box.dataset.open === '1') { box.innerHTML = ''; box.dataset.open = '0'; return; }
+    if (box) box.dataset.open = '1';
+    attachmentsPanel('contract', +b.dataset.attContract, box);
+  });
 }
 
 /* ============================================================
@@ -1326,7 +1339,7 @@ async function screenPurchasing(kind) {
       <div class="card table-wrap"><table class="data docs-table">
         <thead><tr><th>الرقم</th><th class="hide-sm">الطرف</th><th class="hide-sm">المشروع</th><th>التاريخ</th><th>القيمة</th><th class="hide-sm">المصدر</th><th>الحالة</th></tr></thead>
         <tbody>${rows.map(x => `<tr onclick="location.hash='#/documents/${x.id}'" style="cursor:pointer">
-          <td>${bdi(x.doc_no)}<span class="chip-inline">${chip(x.status)}</span></td>
+          <td>${bdi(x.doc_no)}<span class="chip-inline">${chip(x.status)}</span>${+x.attachments ? `<span class="chip-inline" title="مرفقات">📎 ${+x.attachments}</span>` : ''}</td>
           <td class="hide-sm">${esc(x.party || '—')}</td>
           <td class="hide-sm">${esc(x.project || '—')}</td>
           <td>${bdi(fmtDate(x.doc_date))}</td>
@@ -2443,10 +2456,12 @@ async function contractsGuarantees() {
         <td>${bdi(fmtDate(g.expiry_date))}</td>
         <td class="hide-sm">${g.days_left == null ? '—' : bdi(g.days_left)}</td>
         <td><span class="chip ${g.status === 'active' ? 'approved' : g.status === 'expired' ? 'draft' : 'posted'}">${esc(d.statuses[g.status] || g.status)}</span></td>
-        <td>${g.status === 'active' ? `<button class="btn sm soft" data-rel="${g.id}">إفراج</button>` : ''}</td>
-      </tr>`).join('')}</tbody></table></div>`
+        <td style="white-space:nowrap">${g.status === 'active' ? `<button class="btn sm soft" data-rel="${g.id}">إفراج</button>` : ''}
+          <button class="btn sm soft" data-att-g="${g.id}">مرفقات${+g.attachments ? ' (' + g.attachments + ')' : ''}</button></td>
+      </tr>`).join('')}</tbody></table></div><div id="att-guarantee"></div>`
       : emptyState('لا توجد خطابات ضمان', 'أضف خطاباً جديداً من الزر أعلاه')}`;
   $('#g-new').onclick = () => guaranteeForm(d);
+  $$('[data-att-g]').forEach(b => b.onclick = () => attachmentsPanel('guarantee', +b.dataset.attG, '#att-guarantee'));
   $$('[data-rel]').forEach(b => b.onclick = async () => {
     const g = rows.find(x => x.id === +b.dataset.rel);
     try {
@@ -2746,7 +2761,9 @@ async function importDetail(id) {
       ${x.status === 'approved' ? `<button class="btn sm" id="imp-post">ترحيل ورفع المخزون</button>` : ''}
       ${x.status === 'posted' ? `<button class="btn sm ghost" id="imp-void">إلغاء وعكس القيد</button>` : ''}
     </div>
-  </div>`;
+  </div>
+  <div id="att-shipment"></div>`;
+  attachmentsPanel('shipment', id, '#att-shipment');
   $('#imp-print').onclick = () => printImport(d);
   if ($('#imp-approve')) $('#imp-approve').onclick = async () => {
     try { await api(`/api/import-shipments/${id}/approve`, {method: 'POST'}); toast('تم الاعتماد'); screenImport(); importDetail(id); }
@@ -3155,4 +3172,110 @@ async function mfgBomEditor(code, isNew) {
       mfgBoms();
     } catch (e) { toast(e.message, 'err'); }
   };
+}
+
+/* ============================================================
+   المرفقات — مكوّن واحد يخدم المستند والعقد والضمان والشحنة والتشوينات
+   ============================================================ */
+const ATT_LABEL = {document: 'مرفقات المستند', contract: 'مرفقات العقد', guarantee: 'مرفقات خطاب الضمان',
+  shipment: 'مرفقات الشحنة', tashwin: 'مرفقات محضر التشوينات'};
+
+async function apiUpload(path, formData) {
+  let r;
+  try {
+    r = await fetch(path, {method: 'POST', headers: S.token ? {Authorization: 'Bearer ' + S.token} : {}, body: formData});
+  } catch { throw new Error('لا يوجد اتصال بالسيرفر — تحقق من الشبكة'); }
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { logout(); throw new Error('انتهت الجلسة — سجّل الدخول من جديد'); }
+  if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'تعذر رفع الملف');
+  return data;
+}
+
+async function apiBlob(path) {
+  const r = await fetch(path, {headers: S.token ? {Authorization: 'Bearer ' + S.token} : {}});
+  if (r.status === 401) { logout(); throw new Error('انتهت الجلسة'); }
+  if (!r.ok) throw new Error('تعذر فتح الملف');
+  return r.blob();
+}
+
+const fileSize = n => !n ? '—' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' م.ب' : Math.max(1, Math.round(n / 1024)) + ' ك.ب';
+const canPreview = m => /^(image\/|application\/pdf)/.test(m || '');
+
+async function attachmentsPanel(entityType, entityId, hostSel) {
+  const host = typeof hostSel === 'string' ? $(hostSel) : hostSel;
+  if (!host) return;
+  host.innerHTML = `<div class="card pad" style="margin-top:10px"><div class="skeleton"></div></div>`;
+  let data;
+  try { data = await api(`/api/attachments?entity_type=${encodeURIComponent(entityType)}&entity_id=${entityId}`); }
+  catch (e) { host.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; return; }
+  const rows = data.attachments || [];
+  host.innerHTML = `
+    <div class="card pad" style="margin-top:10px">
+      <div class="section-title" style="margin-top:0">${esc(ATT_LABEL[entityType] || 'المرفقات')}
+        <small>${rows.length} ملف — محفوظة في قاعدة البيانات وتبقى بعد أي نشر</small></div>
+      <div class="btn-row" style="margin-bottom:8px">
+        <label class="btn sm" style="cursor:pointer">${ico.plus} إضافة ملف
+          <input type="file" id="att-input" multiple style="display:none"></label>
+        <span class="tag">حتى 15 م.ب للملف</span>
+      </div>
+      ${rows.length ? `<div class="table-wrap"><table class="data docs-table">
+        <thead><tr><th>الملف</th><th class="hide-sm">الحجم</th><th class="hide-sm">رفعه</th><th>التاريخ</th><th></th></tr></thead>
+        <tbody>${rows.map(f => `<tr>
+          <td>${ico.doc} ${esc(f.filename)}</td>
+          <td class="hide-sm">${fileSize(f.size_bytes)}</td>
+          <td class="hide-sm">${esc(f.uploaded_by || '—')}</td>
+          <td>${bdi(dt(f.uploaded_at))}</td>
+          <td class="num" style="white-space:nowrap">
+            <button class="btn sm soft" data-dl="${f.id}">تنزيل</button>
+            ${canPreview(f.mime_type) ? `<button class="btn sm soft" data-pv="${f.id}">معاينة</button>` : ''}
+            <button class="btn sm soft" data-del="${f.id}">حذف</button>
+          </td></tr>`).join('')}</tbody></table></div>`
+        : `<div class="tag">لا توجد مرفقات بعد — اضغط «إضافة ملف».</div>`}
+    </div>`;
+
+  host.querySelector('#att-input').onchange = async e => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    let done = 0, failed = [];
+    for (const f of files) {
+      const fd = new FormData();
+      fd.append('entity_type', entityType);
+      fd.append('entity_id', entityId);
+      fd.append('file', f);
+      try { await apiUpload('/api/attachments', fd); done++; }
+      catch (err) { failed.push(f.name + ': ' + err.message); }
+    }
+    if (done) toast(`تم رفع ${done} ملف`);
+    if (failed.length) toast(failed[0], 'err');
+    attachmentsPanel(entityType, entityId, host);
+  };
+
+  host.querySelectorAll('[data-dl]').forEach(b => b.onclick = async () => {
+    try {
+      const blob = await apiBlob(`/api/attachments/${b.dataset.dl}/file`);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (rows.find(x => String(x.id) === b.dataset.dl) || {}).filename || 'file';
+      document.body.appendChild(a); a.click(); a.remove();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+
+  host.querySelectorAll('[data-pv]').forEach(b => b.onclick = async () => {
+    try {
+      const blob = await apiBlob(`/api/attachments/${b.dataset.pv}/file?inline=1`);
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+
+  host.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    const f = rows.find(x => String(x.id) === b.dataset.del) || {};
+    if (!confirm('حذف المرفق «' + (f.filename || '') + '»؟')) return;
+    try {
+      await api('/api/attachments/' + b.dataset.del, {method: 'DELETE'});
+      toast('تم حذف المرفق');
+      attachmentsPanel(entityType, entityId, host);
+    } catch (e) { toast(e.message, 'err'); }
+  });
 }
