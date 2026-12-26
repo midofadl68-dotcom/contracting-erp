@@ -1106,3 +1106,37 @@ BEGIN
   END IF;
 END $$;
 COMMIT;
+
+-- ============================================================
+-- تحليل الأسعار: معاملات لكل مشروع (قابلة للتعديل والإضافة) + سعر شراء الخامة لكل بند مقايسة
+-- ============================================================
+BEGIN;
+CREATE TABLE IF NOT EXISTS price_factor (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  project_id int NOT NULL REFERENCES project,
+  name text NOT NULL,
+  pct numeric(7,4) NOT NULL DEFAULT 0,
+  base text NOT NULL DEFAULT 'material'
+    CHECK (base IN ('material','materials_total','direct','total')),
+  sort_order int NOT NULL DEFAULT 100,
+  is_builtin boolean NOT NULL DEFAULT false,
+  UNIQUE (project_id, name)
+);
+CREATE TABLE IF NOT EXISTS price_line (
+  project_id int NOT NULL REFERENCES project,
+  boq_line_id bigint NOT NULL REFERENCES boq_line(id) ON DELETE CASCADE,
+  material_cost numeric(18,4),
+  PRIMARY KEY (project_id, boq_line_id)
+);
+CREATE TABLE IF NOT EXISTS price_setting (
+  project_id int PRIMARY KEY REFERENCES project,
+  margin_pct numeric(7,4) NOT NULL DEFAULT 35
+);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON price_factor, price_line, price_setting TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE price_factor_id_seq TO erp_api';
+  END IF;
+END $$;
+COMMIT;

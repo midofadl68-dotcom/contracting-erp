@@ -196,6 +196,7 @@ function route() {
     if (a === 'manufacturing') return screenManufacturing(b || 'orders');
     if (a === 'tech') return screenTechOffice(b || 'drawings');
     if (a === 'plan') return screenPlan(b || 'gantt');
+    if (a === 'price' && b) return screenPrice(b);
     if (a === 'projects' && b) return screenBoq(b);
     if (a === 'projects') return screenProjects();
     if (a === 'master') return screenMaster(b || 'parties');
@@ -1440,6 +1441,7 @@ async function screenBoq(pid) {
     <div class="btn-row">
       <button class="btn sm" id="boq-add">${ico.plus} بند جديد</button>
       <button class="btn sm soft" id="boq-import">استيراد CSV</button>
+      <a class="btn sm soft" href="#/price/${pid}">تحليل الأسعار</a>
     </div>`,
     `<div class="card pad" style="margin-bottom:10px">
       <div class="btn-row"><span class="tag">قيمة العقد: <b>${bdi(fmt(p?.contract_value || 0))}</b></span>
@@ -3841,5 +3843,152 @@ function taxFilingForm(t, p) {
     if (!confirm('حذف بيانات الإقرار؟')) return;
     try { await api('/api/tax/filings/' + f.id, {method: 'DELETE'}); toast('تم الحذف'); route(); }
     catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+/* ============================================================
+   تحليل الأسعار على المقايسة — نفس منطق ملف فاضل
+   ============================================================ */
+const priceState = {pid: null, data: null, form: false};
+
+async function screenPrice(pid) {
+  priceState.pid = +pid;
+  shell('projects', `<div class="title">
+      <a href="#/projects/${pid}" class="btn sm ghost">${ico.back} المقايسة</a>
+      <span>تحليل الأسعار <small>معاملات التكلفة ومقارنة سعر التحليل بسعر التعاقد</small></span>
+    </div>`,
+    `<div id="price-body"><div class="card pad"><div class="skeleton"></div></div></div>`);
+  await priceLoad();
+}
+
+async function priceLoad() {
+  const d = await api('/api/price/' + priceState.pid);
+  priceState.data = d;
+  const t = d.totals || {};
+  const facs = d.factors || [];
+  const rows = d.rows || [];
+  const loss = +t.losses || 0;
+  $('#price-body').innerHTML = `
+    <div class="kpis">
+      ${kpi('إجمالي التعاقد', bdi(fmt(t.contract)), 'حسب المقايسة', ico.cash)}
+      ${kpi('إجمالي التكلفة', bdi(fmt(t.cost)), 'بعد كل المعاملات', ico.cart)}
+      ${kpi('الربح المتوقع', bdi(fmt(t.profit)), 'نسبة ' + fmt(t.profit_pct, 1) + '%', ico.trend, +t.profit >= 0 ? 'ok' : 'bad')}
+      ${kpi('بنود خاسرة', String(loss), loss ? 'سعر التحليل أعلى من التعاقد' : 'كل البنود رابحة', ico.clock, loss ? 'bad' : 'ok')}
+    </div>
+    <div class="card pad" style="margin-bottom:10px">
+      <div class="section-title" style="margin-top:0">المعاملات
+        <small>المعامل الإجمالي: ${bdi(t.coefficient ? fmt(t.coefficient, 4) : '—')} × سعر شراء الخامة</small></div>
+      <div class="field-row">
+        <label class="field" style="max-width:180px"><span>هامش الربح % (لهذا المشروع)</span>
+          <input id="pr-margin" type="number" step="0.01" min="0" value="${d.margin_pct}"></label>
+        <button class="btn sm" id="pr-margin-save">حفظ الهامش</button>
+        <a class="btn sm soft" href="/api/price/${priceState.pid}/export.xlsx" id="pr-export">تصدير Excel</a>
+        <button class="btn sm ghost" id="pr-add">${ico.plus} إضافة بند تكلفة</button>
+      </div>
+      <div id="pr-factor-form"></div>
+      <div class="table-wrap"><table class="data docs-table">
+        <thead><tr><th>المعامل</th><th>النسبة %</th><th>الأساس</th><th></th></tr></thead>
+        <tbody>${facs.map(f => `<tr>
+          <td>${esc(f.name)}${f.is_builtin ? '' : ' <span class="chip-inline">مخصص</span>'}</td>
+          <td class="num"><input data-fpct="${f.id}" type="number" step="0.01" min="0" value="${f.pct}" style="width:90px"></td>
+          <td><select data-fbase="${f.id}">${Object.entries(d.bases).map(([v, l]) =>
+            `<option value="${v}" ${f.base === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td>
+          <td>${f.is_builtin ? '' : `<button class="btn sm soft" data-fdel="${f.id}">حذف</button>`}</td>
+        </tr>`).join('')}</tbody></table></div>
+      <div class="btn-row" style="margin-top:8px"><button class="btn sm" id="pr-factors-save">${ico.check} حفظ المعاملات</button></div>
+    </div>
+    <div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>م</th><th>البند</th><th>الوحدة</th><th>الكمية</th><th>سعر التعاقد</th>
+        <th>سعر شراء الخامة</th>${facs.map(f => `<th class="hide-sm">${esc(f.name.split(' ')[0])}</th>`).join('')}
+        <th>إجمالي الخامات</th><th class="hide-sm">التكلفة المباشرة</th><th>إجمالي التكاليف</th>
+        <th class="hide-sm">الهامش</th><th>سعر التحليل</th><th>إجمالي بعد التحليل</th><th class="hide-sm">إجمالي التعاقد</th><th>الزيادة %</th></tr></thead>
+      <tbody>${rows.map((r, i) => `<tr ${r.loss ? 'style="background:#fdf0f0"' : ''}>
+        <td>${bdi(r.line_no || (i + 1))}</td>
+        <td>${esc(r.description)}</td>
+        <td>${esc(r.uom || '—')}</td>
+        <td class="num">${bdi(fmt(r.contract_qty, 3))}</td>
+        <td class="num">${bdi(fmt(r.unit_price))}</td>
+        <td class="num"><input data-mat="${r.boq_line_id}" type="number" step="0.01" min="0"
+          value="${r.material_cost != null ? r.material_cost : ''}" style="width:100px" placeholder="—"></td>
+        ${facs.map(f => `<td class="num hide-sm">${bdi(fmt(r.values[f.id], 2))}</td>`).join('')}
+        <td class="num">${bdi(fmt(r.materials_total))}</td>
+        <td class="num hide-sm">${bdi(fmt(r.direct_cost))}</td>
+        <td class="num">${bdi(fmt(r.total_cost))}</td>
+        <td class="num hide-sm">${bdi(fmt(r.margin))}</td>
+        <td class="num"><b>${bdi(fmt(r.unit_after))}</b>${r.loss ? ' <span class="chip draft">خاسر</span>' : ''}</td>
+        <td class="num">${bdi(fmt(r.after_total))}</td>
+        <td class="num hide-sm">${bdi(fmt(r.contract_total))}</td>
+        <td class="num">${r.increase_pct == null ? '—' : bdi(fmt(r.increase_pct, 1)) + '%'}</td>
+      </tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="5">الإجمالي</td><td></td>
+        ${facs.map(() => '<td class="hide-sm"></td>').join('')}
+        <td colspan="3"></td><td class="hide-sm"></td>
+        <td>الربح ${bdi(fmt(t.profit))}</td><td class="num">${bdi(fmt(t.after))}</td>
+        <td class="num hide-sm">${bdi(fmt(t.contract))}</td><td></td></tr></tfoot>
+    </table></div>
+    <div class="tag" style="margin-top:8px">سعر شراء الخامة قابل للتعديل لكل بند — الحساب يتحدث فورًا بعد الحفظ.</div>`;
+
+  $('#pr-margin-save').onclick = async () => {
+    try { await api(`/api/price/${priceState.pid}/margin`, {method: 'PUT', body: {margin_pct: +$('#pr-margin').value}});
+      toast('تم حفظ الهامش'); priceLoad(); } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#pr-export').onclick = async ev => {
+    ev.preventDefault();
+    try {
+      const blob = await apiBlob(`/api/price/${priceState.pid}/export.xlsx`);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = 'price-analysis.xlsx';
+      document.body.appendChild(a); a.click(); a.remove();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#pr-add').onclick = () => priceFactorForm();
+  $('#pr-factors-save').onclick = async () => {
+    try {
+      for (const f of facs) {
+        const pct = $(`[data-fpct="${f.id}"]`).value;
+        const base = $(`[data-fbase="${f.id}"]`).value;
+        if (String(pct) !== String(f.pct) || base !== f.base) {
+          await api(`/api/price/${priceState.pid}/factors/${f.id}`, {method: 'PUT',
+            body: {name: f.name, pct: +pct, base}});
+        }
+      }
+      toast('تم حفظ المعاملات'); priceLoad();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $$('[data-fdel]').forEach(b => b.onclick = async () => {
+    if (!confirm('حذف بند التكلفة؟ سيُعاد حساب الجدول.')) return;
+    try { await api(`/api/price/${priceState.pid}/factors/${b.dataset.fdel}`, {method: 'DELETE'}); toast('تم الحذف'); priceLoad(); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+  $$('[data-mat]').forEach(inp => inp.onchange = async () => {
+    try {
+      await api(`/api/price/${priceState.pid}/line`, {method: 'PUT', body: {
+        boq_line_id: +inp.dataset.mat, material_cost: inp.value === '' ? null : +inp.value}});
+      priceLoad();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
+function priceFactorForm() {
+  const host = $('#pr-factor-form');
+  const bases = priceState.data.bases;
+  host.innerHTML = `<div class="card pad" style="background:var(--bg);margin-bottom:8px">
+    <div class="field-row">
+      <label class="field"><span>اسم بند التكلفة</span><input id="pf-name" placeholder="مثال: تأمين موقع"></label>
+      <label class="field" style="max-width:120px"><span>النسبة %</span><input id="pf-pct" type="number" step="0.01" min="0" value="5"></label>
+      <label class="field"><span>الأساس</span><select id="pf-base">${Object.entries(bases).map(([v, l]) =>
+        `<option value="${v}">${esc(l)}</option>`).join('')}</select></label>
+      <button class="btn sm" id="pf-save">${ico.check} إضافة</button>
+      <button class="btn sm soft" id="pf-cancel">إلغاء</button>
+    </div></div>`;
+  host.querySelector('#pf-cancel').onclick = () => { host.innerHTML = ''; };
+  host.querySelector('#pf-save').onclick = async () => {
+    const name = host.querySelector('#pf-name').value.trim();
+    if (!name) return toast('اكتب اسم البند', 'err');
+    try {
+      await api(`/api/price/${priceState.pid}/factors`, {method: 'POST', body: {
+        name, pct: +host.querySelector('#pf-pct').value, base: host.querySelector('#pf-base').value}});
+      toast('تمت الإضافة'); priceLoad();
+    } catch (e) { toast(e.message, 'err'); }
   };
 }
