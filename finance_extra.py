@@ -197,7 +197,7 @@ def compute_tax_alerts(db, days: int = 14):
     for year in (date.today().year - 1, date.today().year):
         for t in compute_taxes(db, year):
             for p in t["periods"]:
-                if p["status"] in ("paid", "none", "settled"):
+                if p["status"] in ("paid", "none", "settled") or float(p["balance"] or 0) <= 0:
                     continue
                 if p["status"] == "late" or (p["status"] in ("due", "filed") and p["days_left"] <= days):
                     out.append({"key": t["key"], "name": t["name"], "from": p["from"], "to": p["to"],
