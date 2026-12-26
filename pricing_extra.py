@@ -112,7 +112,10 @@ def compute(lines, factors, margin_pct):
                      "contract_total": contract_total, "coefficient": coefficient,
                      "increase_pct": ((unit_after / price - 1) * 100) if price else None,
                      "loss": loss})
-    overall = (totals["after"] / totals["cost"]) if totals["cost"] else None
+    # المعامل الإجمالي = مجموع سعر الوحدة بعد التحليل ÷ مجموع سعر شراء الخامة (نفس تعريف الشيت)
+    unit_sum = sum(r["unit_after"] for r in rows if r.get("material_cost"))
+    mat_sum = sum(_num(r.get("material_cost")) for r in rows if r.get("material_cost"))
+    overall = (unit_sum / mat_sum) if mat_sum else None
     profit = totals["contract"] - totals["after"]
     return {"rows": rows, "totals": {**{k: str(v) for k, v in totals.items()},
                                      "profit": str(profit),
