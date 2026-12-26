@@ -1037,3 +1037,30 @@ BEGIN
   END IF;
 END $$;
 COMMIT;
+
+-- ============================================================
+-- التخطيط: أنشطة المشروع والخط الأساسي (Baseline) ونسبة الإنجاز
+-- ============================================================
+BEGIN;
+CREATE TABLE IF NOT EXISTS plan_activity (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  project_id int NOT NULL REFERENCES project,
+  code text, name text NOT NULL,
+  duration_days int NOT NULL DEFAULT 1 CHECK (duration_days > 0),
+  start_date date, end_date date,
+  predecessor_id bigint REFERENCES plan_activity(id),
+  progress numeric(5,2) NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND 100),
+  owner text,
+  boq_line_id bigint REFERENCES boq_line(id),
+  baseline_start date, baseline_end date, baseline_days int,
+  sort_order int, created_by text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS plan_activity_project_idx ON plan_activity(project_id, sort_order, id);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON plan_activity TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE plan_activity_id_seq TO erp_api';
+  END IF;
+END $$;
+COMMIT;

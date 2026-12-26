@@ -135,6 +135,7 @@ const NAV = [
   {hash: '#/stock', key: 'stock', label: 'المخزون', icon: ico.box},
   {hash: '#/manufacturing', key: 'manufacturing', label: 'التصنيع', icon: ico.box},
   {hash: '#/tech', key: 'tech', label: 'المكتب الفني', icon: ico.docs},
+  {hash: '#/plan', key: 'plan', label: 'التخطيط', icon: ico.clock},
   {hash: '#/accounts', key: 'accounts', label: 'الحسابات', icon: ico.tree},
   {hash: '#/tax', key: 'tax', label: 'الضرائب', icon: ico.cash},
   {hash: '#/treasury', key: 'treasury', label: 'الخزينة', icon: ico.trend},
@@ -194,6 +195,7 @@ function route() {
     if (a === 'stock') return screenStock(b || 'balances');
     if (a === 'manufacturing') return screenManufacturing(b || 'orders');
     if (a === 'tech') return screenTechOffice(b || 'drawings');
+    if (a === 'plan') return screenPlan(b || 'gantt');
     if (a === 'projects' && b) return screenBoq(b);
     if (a === 'projects') return screenProjects();
     if (a === 'master') return screenMaster(b || 'parties');
@@ -3548,5 +3550,174 @@ function techDrawingActions(row) {
         notes: host.querySelector('#dt-notes').value || null}});
       toast('تم تسجيل نتيجة الاعتماد'); techRegister('drawings');
     } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+/* ============================================================
+   التخطيط — أنشطة المشروع، جدول زمني (Gantt)، وخط أساس للمقارنة
+   ============================================================ */
+const planState = {projects: null, pid: null, rows: null, view: 'gantt'};
+
+async function screenPlan(kind) {
+  planState.view = kind === 'table' ? 'table' : 'gantt';
+  shell('plan', `<div class="title">التخطيط <small>الجدول الزمني ونسبة الإنجاز</small></div>
+    <div class="btn-row">
+      <a class="btn sm ${planState.view === 'gantt' ? '' : 'soft'}" href="#/plan/gantt">جدول زمني</a>
+      <a class="btn sm ${planState.view === 'table' ? '' : 'soft'}" href="#/plan/table">قائمة الأنشطة</a>
+    </div>`,
+    `<div class="card pad" style="margin-bottom:10px"><label class="field" style="margin:0;max-width:320px">
+        <span>المشروع</span><select id="plan-proj"></select></label></div>
+     <div id="plan-kpis" class="kpis"></div>
+     <div id="plan-new"></div>
+     <div id="plan-body"><div class="card pad"><div class="skeleton"></div></div></div>
+     <div id="plan-att"></div>`);
+  try {
+    if (!planState.projects) planState.projects = (await api('/api/plan/projects')).projects || [];
+  } catch (e) { $('#plan-body').innerHTML = `<div class="alert err">${esc(e.message)}</div>`; return; }
+  const sel = $('#plan-proj');
+  sel.innerHTML = planState.projects.map(p =>
+    `<option value="${p.id}" ${String(planState.pid) === String(p.id) ? 'selected' : ''}>${esc(p.code)} — ${esc(p.name)} (${p.activities})</option>`).join('');
+  if (!planState.pid && planState.projects.length) planState.pid = planState.projects[0].id;
+  sel.value = planState.pid;
+  sel.onchange = () => { planState.pid = +sel.value; route(); };
+  if (!planState.pid) { $('#plan-body').innerHTML = emptyState('لا توجد مشروعات', 'أضف مشروعًا أولًا'); return; }
+  await planLoad();
+}
+
+async function planLoad() {
+  const d = await api('/api/plan/activities?project_id=' + planState.pid);
+  const rows = d.activities || [];
+  planState.rows = rows;
+  const s = d.summary || {};
+  $('#plan-kpis').innerHTML = `
+    ${kpi('نسبة الإنجاز الكلية', fmt(s.progress, 1) + '%', 'مرجّحة بمدة الأنشطة', ico.trend, s.progress >= 100 ? 'ok' : '')}
+    ${kpi('أنشطة متأخرة', String(s.late || 0), 'انتهى تاريخها ولم تكتمل', ico.clock, s.late ? 'bad' : 'ok')}
+    ${kpi('النهاية المخططة', bdi(fmtDate(s.planned_end)), s.has_baseline ? 'الخط الأساسي: ' + fmtDate(s.baseline_end) : 'لم يُحفظ خط أساس', ico.project)}
+    ${kpi('النهاية المتوقعة', bdi(fmtDate(s.forecast_end)), s.delay_days == null ? 'الأنشطة ' + (s.count || 0) : (s.delay_days > 0 ? 'تأخير ' + s.delay_days + ' يوم عن الأساسي' : 'في الموعد أو أسرع'), ico.cash, (s.delay_days || 0) > 0 ? 'warn' : 'ok')}`;
+  $('#plan-new').innerHTML = `<div class="btn-row" style="margin-bottom:10px">
+      <button class="btn sm" id="plan-add">${ico.plus} نشاط</button>
+      <button class="btn sm soft" id="plan-baseline">حفظ خط الأساس</button>
+      ${s.has_baseline ? `<span class="tag">الخط الأساسي محفوظ — المقارنة تعمل</span>` : ''}
+    </div>`;
+  $('#plan-add').onclick = () => planForm(null);
+  $('#plan-baseline').onclick = async () => {
+    if (!confirm('حفظ الخط الأساسي من التواريخ الحالية؟ (يُستخدم للمقارنة لاحقًا)')) return;
+    try { const r = await api(`/api/plan/${planState.pid}/baseline`, {method: 'POST'}); toast('تم حفظ خط الأساس لـ ' + r.activities + ' نشاط'); planLoad(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  if (planState.view === 'table') return planTable(rows);
+  return planGantt(rows);
+}
+
+function planTable(rows) {
+  $('#plan-body').innerHTML = rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+    <thead><tr><th>الكود</th><th>النشاط</th><th>المدة</th><th>البداية</th><th>النهاية</th>
+      <th class="hide-sm">التبعية</th><th>الإنجاز</th><th class="hide-sm">المسؤول</th><th>مرفقات</th></tr></thead>
+    <tbody>${rows.map(a => `<tr data-plan="${a.id}" style="cursor:pointer">
+      <td>${bdi(a.code || '—')}</td>
+      <td>${esc(a.name)}</td>
+      <td class="num">${bdi(a.duration_days)}</td>
+      <td>${bdi(fmtDate(a.start_date))}</td>
+      <td>${bdi(fmtDate(a.end_date))}${a.end_date && a.end_date < today() && +a.progress < 100 ? ' <span class="chip draft">متأخر</span>' : ''}</td>
+      <td class="hide-sm">${esc(a.predecessor_name || '—')}</td>
+      <td class="num">${bdi(fmt(a.progress, 0))}%</td>
+      <td class="hide-sm">${esc(a.owner || '—')}</td>
+      <td>${+a.attachments ? '📎 ' + a.attachments : '—'}</td></tr>`).join('')}</tbody></table></div>`
+    : emptyState('لا توجد أنشطة', 'أضف أول نشاط من الزر أعلاه');
+  $$('#plan-body [data-plan]').forEach(tr => tr.onclick = () =>
+    planForm(rows.find(r => String(r.id) === tr.dataset.plan)));
+}
+
+function planGantt(rows) {
+  if (!rows.length) { $('#plan-body').innerHTML = emptyState('لا توجد أنشطة', 'أضف أول نشاط لعرض الجدول الزمني'); return; }
+  const dates = [];
+  rows.forEach(a => { if (a.start_date) dates.push(new Date(a.start_date)); if (a.end_date) dates.push(new Date(a.end_date)); });
+  const min = new Date(Math.min(...dates));
+  const max = new Date(Math.max(...dates));
+  const day = 86400000;
+  const total = Math.max(1, Math.round((max - min) / day) + 1);
+  const W = Math.max(680, total * 14);
+  const months = [];
+  for (let d = new Date(min.getFullYear(), min.getMonth(), 1); d <= max; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+    months.push({label: d.toLocaleDateString('ar-EG', {month: 'short', year: '2-digit'}),
+      left: Math.max(0, Math.round((d - min) / day)) * 14});
+  }
+  $('#plan-body').innerHTML = `<div class="card pad">
+    <div style="overflow-x:auto;direction:ltr">
+      <div style="min-width:${W}px;position:relative">
+        <div style="position:relative;height:22px;border-bottom:1px solid var(--line);margin-bottom:6px">
+          ${months.map(m => `<span style="position:absolute;left:${m.left}px;font-size:11px;color:var(--muted)">${esc(m.label)}</span>`).join('')}
+        </div>
+        ${rows.map(a => {
+          const st = a.start_date ? new Date(a.start_date) : null;
+          const en = a.end_date ? new Date(a.end_date) : null;
+          if (!st || !en) return '';
+          const left = Math.round((st - min) / day) * 14;
+          const width = Math.max(10, (Math.round((en - st) / day) + 1) * 14);
+          const p = Math.min(100, Math.max(0, +a.progress || 0));
+          const late = en < new Date(today()) && p < 100;
+          return `<div style="display:flex;align-items:center;gap:6px;margin:3px 0">
+            <div style="width:150px;flex:0 0 150px;font-size:12px;text-align:right;direction:rtl;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.name)}</div>
+            <div style="position:relative;flex:1;height:20px;background:var(--bg);border-radius:4px">
+              <div style="position:absolute;left:${left}px;width:${width}px;height:20px;border-radius:4px;
+                background:${late ? '#f6d5d5' : '#dbe7f6'};border:1px solid ${late ? '#d99' : '#9bb6d6'}">
+                <div style="height:100%;width:${p}%;background:${late ? '#c96a6a' : '#5b8fc9'};border-radius:3px"></div>
+              </div>
+              <span style="position:absolute;left:${left + width + 4}px;top:2px;font-size:11px;color:var(--muted)">${p}%</span>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>
+    <div class="tag" style="margin-top:8px">الشريط الفاتح = المدة المخططة، الملون = نسبة الإنجاز. الأحمر = نشاط متأخر.</div>
+  </div>`;
+}
+
+function planForm(row) {
+  const host = $('#plan-new');
+  const v = n => row && row[n] != null ? row[n] : '';
+  host.innerHTML = `<div class="card pad" style="margin-bottom:10px">
+    <div class="section-title" style="margin-top:0">${row ? 'تعديل نشاط' : 'نشاط جديد'}</div>
+    <div class="field-row">
+      <label class="field"><span>الكود</span><input id="pa-code" value="${esc(v('code'))}"></label>
+      <label class="field"><span>اسم النشاط *</span><input id="pa-name" value="${esc(v('name'))}"></label>
+      <label class="field"><span>المدة (أيام)</span><input id="pa-days" type="number" min="1" value="${esc(v('duration_days') || 1)}"></label>
+      <label class="field"><span>تاريخ البداية</span><input id="pa-start" type="date" value="${esc(fmtDate(v('start_date')) || today())}"></label>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>التبعية (النشاط السابق)</span><select id="pa-pred"><option value="">—</option>
+        ${(planState.rows || []).filter(a => !row || a.id !== row.id).map(a =>
+          `<option value="${a.id}" ${row && row.predecessor_id === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>نسبة الإنجاز %</span><input id="pa-progress" type="number" min="0" max="100" value="${esc(v('progress') || 0)}"></label>
+      <label class="field"><span>المسؤول</span><input id="pa-owner" value="${esc(v('owner'))}"></label>
+    </div>
+    <div class="btn-row">
+      <button class="btn" id="pa-save">${ico.check} حفظ</button>
+      ${row ? `<button class="btn soft" id="pa-del">حذف</button>` : ''}
+      <button class="btn soft" id="pa-cancel">إلغاء</button>
+    </div></div>`;
+  host.querySelector('#pa-cancel').onclick = () => { host.innerHTML = ''; };
+  host.querySelector('#pa-save').onclick = async () => {
+    const body = {
+      project_id: planState.pid,
+      code: host.querySelector('#pa-code').value || null,
+      name: host.querySelector('#pa-name').value,
+      duration_days: +host.querySelector('#pa-days').value || 1,
+      start_date: host.querySelector('#pa-start').value || null,
+      predecessor_id: host.querySelector('#pa-pred').value ? +host.querySelector('#pa-pred').value : null,
+      progress: +host.querySelector('#pa-progress').value || 0,
+      owner: host.querySelector('#pa-owner').value || null,
+    };
+    if (!body.name) return toast('اكتب اسم النشاط', 'err');
+    try {
+      if (row) await api('/api/plan/activities/' + row.id, {method: 'PUT', body});
+      else await api('/api/plan/activities', {method: 'POST', body});
+      toast('تم الحفظ'); planState.projects = null; planLoad();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  if (row) host.querySelector('#pa-del').onclick = async () => {
+    if (!confirm('حذف النشاط؟')) return;
+    try { await api('/api/plan/activities/' + row.id, {method: 'DELETE'}); toast('تم الحذف'); planLoad(); }
+    catch (e) { toast(e.message, 'err'); }
   };
 }
