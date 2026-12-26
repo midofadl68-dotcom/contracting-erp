@@ -115,83 +115,104 @@ class BudgetIn(BaseModel):
     amount: Decimal
 
 
+
+def compute_taxes(db, year: int):
+    rules = {r["tax_key"]: r for r in db.execute("SELECT * FROM tax_due_rule").fetchall()}
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    filings = {}
+    for f in db.execute("SELECT * FROM tax_filing WHERE period_start >= %s AND period_start <= %s",
+                        [start, end]).fetchall():
+        filings[(f["tax_key"], f["period_start"])] = f
+
+    def agg(codes, lo: date, hi: date) -> dict:
+        if not codes:
+            return {}
+        rows = db.execute(
+            "SELECT l.account_code AS code, coalesce(sum(l.debit),0) AS dr, "
+            "  coalesce(sum(l.credit),0) AS cr FROM journal_line l "
+            "JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
+            "WHERE l.account_code = ANY(%s) AND e.entry_date BETWEEN %s AND %s GROUP BY 1",
+            [codes, lo, hi]).fetchall()
+        return {r["code"]: (float(r["dr"]), float(r["cr"])) for r in rows}
+
+    today = date.today()
+    taxes = []
+    for key, name, form, _pay0, _off0 in TAX_TYPES:
+        rule = rules.get(key) or {"period_type": "monthly", "due_day": 15, "month_offset": 1}
+        pay, off = _accounts_for(rule, key)
+        prior = agg(sorted(set(pay + off)), date(1990, 1, 1), start - timedelta(days=1))
+        balance = 0.0
+        for c in pay:
+            dr, cr = prior.get(c, (0, 0))
+            balance += cr - dr
+        for c in off:
+            dr, cr = prior.get(c, (0, 0))
+            balance -= dr - cr
+        periods, any_data = [], abs(balance) > 0.005
+        for ps, pe in _periods(year, rule["period_type"]):
+            a = agg(sorted(set(pay + off)), ps, pe)
+            outputs = sum(a.get(c, (0, 0))[1] for c in pay)
+            paid = sum(a.get(c, (0, 0))[0] for c in pay)
+            inputs = sum(a.get(c, (0, 0))[0] for c in off)
+            recovered = sum(a.get(c, (0, 0))[1] for c in off)
+            moved = bool(outputs or paid or inputs or recovered)
+            if moved:
+                any_data = True
+            balance += outputs - paid - inputs + recovered
+            due = _due_date(pe, rule)
+            if not moved and abs(balance) < 0.005:
+                status = "none"
+            elif abs(balance) < 0.005:
+                status = "settled"
+            elif today > due:
+                status = "late"
+            else:
+                status = "due"
+            f = filings.get((key, ps))
+            if f and f["paid_on"]:
+                status = "paid"
+            elif f and f["filed_on"]:
+                status = "filed"
+            periods.append({"from": ps, "to": pe, "due_date": due, "outputs": outputs,
+                            "inputs": inputs, "paid": paid, "net": outputs - inputs,
+                            "balance": balance, "status": status, "days_left": (due - today).days,
+                            "filing": f})
+        reason = None
+        if not any_data:
+            if key in ("PAYROLL", "SOCIAL"):
+                reason = "مفيش مسير مرتب لسه — الرقم يتحسب أول ما قسم الرواتب يشتغل."
+            elif key == "WITHHOLD":
+                reason = ("مفيش خصم وتحصيل مسجل: النظام بيخصم عند تحصيل المستخلصات. "
+                          "لو الموردين عندكم بيخصموا، سجّل الخصم على حساب 21302.")
+        taxes.append({"key": key, "name": name, "form": form, "rule": rule,
+                      "accounts": {"payable": pay, "offset": off}, "periods": periods,
+                      "outstanding": balance, "has_data": any_data, "reason": reason,
+                      "needs": TAX_NEEDS.get(key, []) if not any_data else []})
+    return taxes
+
+
+def compute_tax_alerts(db, days: int = 14):
+    """الفترات المستحقة خلال المدة القادمة أو المتأخرة — لشاشة الضرائب وفحص النظام."""
+    out = []
+    for year in (date.today().year - 1, date.today().year):
+        for t in compute_taxes(db, year):
+            for p in t["periods"]:
+                if p["status"] in ("paid", "none", "settled"):
+                    continue
+                if p["status"] == "late" or (p["status"] in ("due", "filed") and p["days_left"] <= days):
+                    out.append({"key": t["key"], "name": t["name"], "from": p["from"], "to": p["to"],
+                                "due_date": p["due_date"], "days_left": p["days_left"],
+                                "status": p["status"], "balance": p["balance"]})
+    out.sort(key=lambda x: x["due_date"])
+    return {"alerts": out, "overdue": len([a for a in out if a["status"] == "late"]),
+            "soon": len([a for a in out if a["status"] != "late"])}
+
+
 def install(app):
     from app import Session, require_finance
 
     # ================= الضرائب =================
-    def _compute_taxes(db, year: int):
-        rules = {r["tax_key"]: r for r in db.execute("SELECT * FROM tax_due_rule").fetchall()}
-        start, end = date(year, 1, 1), date(year, 12, 31)
-        filings = {}
-        for f in db.execute("SELECT * FROM tax_filing WHERE period_start >= %s AND period_start <= %s",
-                            [start, end]).fetchall():
-            filings[(f["tax_key"], f["period_start"])] = f
-
-        def agg(codes, lo: date, hi: date) -> dict:
-            if not codes:
-                return {}
-            rows = db.execute(
-                "SELECT l.account_code AS code, coalesce(sum(l.debit),0) AS dr, "
-                "  coalesce(sum(l.credit),0) AS cr FROM journal_line l "
-                "JOIN journal_entry e ON e.id=l.entry_id AND e.status='posted' "
-                "WHERE l.account_code = ANY(%s) AND e.entry_date BETWEEN %s AND %s GROUP BY 1",
-                [codes, lo, hi]).fetchall()
-            return {r["code"]: (float(r["dr"]), float(r["cr"])) for r in rows}
-
-        today = date.today()
-        taxes = []
-        for key, name, form, _pay0, _off0 in TAX_TYPES:
-            rule = rules.get(key) or {"period_type": "monthly", "due_day": 15, "month_offset": 1}
-            pay, off = _accounts_for(rule, key)
-            prior = agg(sorted(set(pay + off)), date(1990, 1, 1), start - timedelta(days=1))
-            balance = 0.0
-            for c in pay:
-                dr, cr = prior.get(c, (0, 0))
-                balance += cr - dr
-            for c in off:
-                dr, cr = prior.get(c, (0, 0))
-                balance -= dr - cr
-            periods, any_data = [], abs(balance) > 0.005
-            for ps, pe in _periods(year, rule["period_type"]):
-                a = agg(sorted(set(pay + off)), ps, pe)
-                outputs = sum(a.get(c, (0, 0))[1] for c in pay)
-                paid = sum(a.get(c, (0, 0))[0] for c in pay)
-                inputs = sum(a.get(c, (0, 0))[0] for c in off)
-                recovered = sum(a.get(c, (0, 0))[1] for c in off)
-                moved = bool(outputs or paid or inputs or recovered)
-                if moved:
-                    any_data = True
-                balance += outputs - paid - inputs + recovered
-                due = _due_date(pe, rule)
-                if not moved and abs(balance) < 0.005:
-                    status = "none"
-                elif abs(balance) < 0.005:
-                    status = "settled"
-                elif today > due:
-                    status = "late"
-                else:
-                    status = "due"
-                f = filings.get((key, ps))
-                if f and f["paid_on"]:
-                    status = "paid"
-                elif f and f["filed_on"]:
-                    status = "filed"
-                periods.append({"from": ps, "to": pe, "due_date": due, "outputs": outputs,
-                                "inputs": inputs, "paid": paid, "net": outputs - inputs,
-                                "balance": balance, "status": status, "days_left": (due - today).days,
-                                "filing": f})
-            reason = None
-            if not any_data:
-                if key in ("PAYROLL", "SOCIAL"):
-                    reason = "مفيش مسير مرتب لسه — الرقم يتحسب أول ما قسم الرواتب يشتغل."
-                elif key == "WITHHOLD":
-                    reason = ("مفيش خصم وتحصيل مسجل: النظام بيخصم عند تحصيل المستخلصات. "
-                              "لو الموردين عندكم بيخصموا، سجّل الخصم على حساب 21302.")
-            taxes.append({"key": key, "name": name, "form": form, "rule": rule,
-                          "accounts": {"payable": pay, "offset": off}, "periods": periods,
-                          "outstanding": balance, "has_data": any_data, "reason": reason,
-                          "needs": TAX_NEEDS.get(key, []) if not any_data else []})
-        return taxes
+    _compute_taxes = compute_taxes
 
     @app.get("/api/tax/summary")
     def tax_summary(year: int | None = None, s=Session):
@@ -202,22 +223,9 @@ def install(app):
 
     @app.get("/api/tax/alerts")
     def tax_alerts(days: int = 14, s=Session):
-        """فترات مستحقة خلال المدة القادمة أو متأخرة — تُستخدم في شاشة الضرائب وفحص النظام."""
         db, user = s
         require_finance(user)
-        out = []
-        for year in (date.today().year - 1, date.today().year):
-            for t in _compute_taxes(db, year):
-                for p in t["periods"]:
-                    if p["status"] in ("paid", "none", "settled"):
-                        continue
-                    if p["status"] == "late" or (p["status"] in ("due", "filed") and p["days_left"] <= days):
-                        out.append({"key": t["key"], "name": t["name"], "from": p["from"], "to": p["to"],
-                                    "due_date": p["due_date"], "days_left": p["days_left"],
-                                    "status": p["status"], "balance": p["balance"]})
-        out.sort(key=lambda x: x["due_date"])
-        return {"alerts": out, "overdue": len([a for a in out if a["status"] == "late"]),
-                "soon": len([a for a in out if a["status"] != "late"])}
+        return compute_tax_alerts(db, days)
 
     @app.get("/api/tax/rules")
     def tax_rules(s=Session):
