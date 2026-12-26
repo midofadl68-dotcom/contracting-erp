@@ -76,6 +76,23 @@ def build_dump(db) -> tuple[bytes, int, int]:
             ordered.extend([t for t in tables if t not in done])
             break
 
+    # أعمدة تشير إلى نفس الجدول (مثل account.parent_code): تُدخل NULL ثم تُحدَّث بعد الإدخال
+    self_fks: dict[str, list[tuple[str, str]]] = {}
+    for r in db.execute(
+        "SELECT tc.table_name AS tbl, kcu.column_name AS col, ccu.column_name AS ref_col "
+        "FROM information_schema.table_constraints tc "
+        "JOIN information_schema.key_column_usage kcu ON kcu.constraint_name = tc.constraint_name "
+        "JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name "
+        "WHERE tc.constraint_type='FOREIGN KEY' AND tc.table_schema='public' "
+        "  AND tc.table_name = ccu.table_name").fetchall():
+        self_fks.setdefault(r["tbl"], []).append((r["col"], r["ref_col"]))
+    pks: dict[str, str] = {}
+    for r in db.execute(
+        "SELECT kcu.table_name AS tbl, kcu.column_name AS col FROM information_schema.table_constraints tc "
+        "JOIN information_schema.key_column_usage kcu ON kcu.constraint_name = tc.constraint_name "
+        "WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema='public'").fetchall():
+        pks.setdefault(r["tbl"], r["col"])
+
     out = io.StringIO()
     out.write("-- ALFAGR ERP — نسخة احتياطية للبيانات\n")
     out.write(f"-- تاريخ الإنشاء: {datetime.now().isoformat(timespec='seconds')}\n")
@@ -102,9 +119,19 @@ def build_dump(db) -> tuple[bytes, int, int]:
             continue
         rows = db.execute(f'SELECT * FROM "{t}"').fetchall()
         out.write(f'\n-- {t}: {len(rows)} صف\n')
+        self_cols = {c for c, _ in self_fks.get(t, [])}
+        fixes = []
         for row in rows:
-            vals = ", ".join(_lit(row.get(c)) for c in cols)
+            vals = ", ".join("NULL" if c in self_cols else _lit(row.get(c)) for c in cols)
             out.write(f'INSERT INTO "{t}" ({", ".join(cols)}) VALUES ({vals});\n')
+            if self_cols:
+                pk = pks.get(t) or cols[0]
+                for c in self_cols:
+                    if row.get(c) is not None:
+                        fixes.append(f'UPDATE "{t}" SET "{c}" = {_lit(row.get(c))} '
+                                     f'WHERE "{pk}" = {_lit(row.get(pk))};\n')
+        for f in fixes:
+            out.write(f)
         row_total += len(rows)
         if "id" in cols:
             out.write(f"SELECT setval(pg_get_serial_sequence('{t}','id'), "
