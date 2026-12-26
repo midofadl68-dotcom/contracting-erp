@@ -17,7 +17,7 @@ const dt = v => v ? String(v).replace('T', ' ').slice(0, 16) : '';
 
 const DOC_LABEL = {IPC:'مستخلص', FINAL_IPC:'مستخلص ختامي', SUP_INV:'فاتورة مورد', RECEIPT:'سند قبض',
   PAYMENT:'سند صرف', JV:'قيد يومية', PR:'طلب شراء', PO:'أمر شراء', GRN:'إذن استلام', TASHWIN:'تشوينات',
-  ISSUE:'صرف مخزني', CONTRACT:'عقد'};
+  ISSUE:'صرف مخزني', CONTRACT:'عقد', MFG_CONVERT:'تحميل أجور تصنيع', MFG_RECEIPT:'استلام إنتاج تام'};
 const DOC_STATUS = {draft:'مسودة', approved:'معتمد', posted:'مرحّل'};
 const ROLE_LABEL = {admin:'مدير النظام', finance_mgr:'مدير مالي', accountant:'محاسب', site_eng:'مهندس موقع',
   procurement:'مشتريات', storekeeper:'أمين مخزن', legal:'قانوني', tax:'ضرائب'};
@@ -133,6 +133,7 @@ const NAV = [
   {hash: '#/documents', key: 'documents', label: 'المستندات', icon: ico.docs},
   {hash: '#/purchasing', key: 'purchasing', label: 'المشتريات', icon: ico.cart},
   {hash: '#/stock', key: 'stock', label: 'المخزون', icon: ico.box},
+  {hash: '#/manufacturing', key: 'manufacturing', label: 'التصنيع', icon: ico.box},
   {hash: '#/accounts', key: 'accounts', label: 'الحسابات', icon: ico.tree},
   {hash: '#/tax', key: 'tax', label: 'الضرائب', icon: ico.cash},
   {hash: '#/treasury', key: 'treasury', label: 'الخزينة', icon: ico.trend},
@@ -185,6 +186,7 @@ function route() {
     if (a === 'new') return screenDocForm(null, b);
     if (a === 'purchasing') return screenPurchasing(b || 'PR');
     if (a === 'stock') return screenStock(b || 'balances');
+    if (a === 'manufacturing') return screenManufacturing(b || 'orders');
     if (a === 'projects' && b) return screenBoq(b);
     if (a === 'projects') return screenProjects();
     if (a === 'master') return screenMaster(b || 'parties');
@@ -2898,5 +2900,259 @@ async function screenAssistant() {
       asState.msgs.push({role: 'assistant', body: e.message});
     }
     route();
+  };
+}
+
+/* ============================================================
+   التصنيع — قوائم المكونات وأوامر التشغيل
+   ============================================================ */
+const MFG_TABS = [['orders', 'أوامر التشغيل'], ['boms', 'قوائم المكونات']];
+const mfState = {items: null, projects: null, whs: null, form: null, bomEdit: null, bomNew: false};
+
+async function mfgLookups() {
+  if (!mfState.items) mfState.items = await api('/items');
+  if (!mfState.projects) mfState.projects = await api('/projects');
+  if (!mfState.whs) mfState.whs = await api('/warehouses');
+}
+
+async function screenManufacturing(kind) {
+  const tab = MFG_TABS.some(t => t[0] === kind) ? kind : 'orders';
+  shell('manufacturing', `
+    <div class="title">التصنيع <small>من أمر التشغيل إلى الإنتاج التام</small></div>
+    <div class="btn-row">${MFG_TABS.map(t =>
+      `<a class="btn sm ${t[0] === tab ? '' : 'soft'}" href="#/manufacturing/${t[0]}">${esc(t[1])}</a>`).join('')}
+      <button class="btn sm ghost" id="mf-new">${ico.plus} ${tab === 'boms' ? 'قائمة مكونات' : 'أمر تشغيل'}</button>
+    </div>`,
+    `<div id="mf-new-form"></div><div id="mf-body"><div class="card pad"><div class="skeleton"></div></div></div>`);
+  try { await mfgLookups(); } catch (e) { $('#mf-body').innerHTML = `<div class="alert err">${esc(e.message)}</div>`; return; }
+  if (tab === 'boms') return mfgBoms();
+  return mfgOrders();
+}
+
+/* ---------- أوامر التشغيل ---------- */
+async function mfgOrders() {
+  const d = await api('/api/manufacturing/work-orders');
+  const rows = d.work_orders || [];
+  const open = rows.filter(w => !w.is_closed);
+  const wip = open.reduce((a, w) => a + Number(w.wip_cost || 0), 0);
+  const drawn = rows.reduce((a, w) => a + Number(w.produced_qty || 0), 0);
+  $('#mf-body').innerHTML = `
+    <div class="kpis">
+      ${kpi('أوامر مفتوحة', bdi(open.length), 'قيد التشغيل الآن', ico.clock)}
+      ${kpi('تكلفة تحت التشغيل', bdi(fmt(wip)), 'خامات وأجور لم تُستلم بعد', ico.cash)}
+      ${kpi('إنتاج تام مستلم', bdi(fmt(drawn)), 'وحدات دخلت المخزن', ico.box, 'ok')}
+      ${kpi('أوامر مغلقة', bdi(rows.length - open.length), 'اكتملت واستُلمت', ico.check)}
+    </div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>الأمر</th><th>المنتج</th><th class="hide-sm">المشروع</th><th>مخطط</th>
+        <th class="hide-sm">مصروف</th><th class="hide-sm">مستلم</th><th>تحت التشغيل</th><th>الحالة</th></tr></thead>
+      <tbody>${rows.map(w => `<tr data-wo="${w.id}" style="cursor:pointer">
+        <td>${bdi(w.wo_no)}${+w.drafts ? '<span class="chip-inline">مسودات</span>' : ''}</td>
+        <td>${esc(w.product || w.product_code)}</td>
+        <td class="hide-sm">${esc(w.project || '—')}</td>
+        <td class="num">${bdi(fmt(w.planned_qty, 0))}</td>
+        <td class="num hide-sm">${bdi(fmt(w.issued_qty, 0))}</td>
+        <td class="num hide-sm">${bdi(fmt(w.produced_qty, 0))}</td>
+        <td class="num">${bdi(fmt(w.wip_cost))}</td>
+        <td>${w.is_closed ? '<span class="chip posted">مغلق</span>' : '<span class="chip approved">مفتوح</span>'}</td>
+      </tr>`).join('')}</tbody></table></div>` : emptyState('لا توجد أوامر تشغيل', 'ابدأ من «أمر تشغيل» في الأعلى بعد تعريف قائمة مكونات')}
+    <div id="mf-action"></div>`;
+
+  $('#mf-new').onclick = () => mfgWoForm();
+  $$('#mf-body [data-wo]').forEach(tr => tr.onclick = () => {
+    const w = rows.find(x => String(x.id) === tr.dataset.wo);
+    mfgActionPanel(w);
+  });
+}
+
+function mfgWoForm() {
+  const opts = mfState.items.filter(i => i.stock_account === '12305');
+  $('#mf-new-form').innerHTML = `<div class="card pad" style="margin-bottom:10px">
+    <div class="section-title" style="margin-top:0">أمر تشغيل جديد</div>
+    ${opts.length ? `<div class="field-row">
+      <label class="field"><span>المنتج</span><select id="wo-prod">
+        ${opts.map(i => `<option value="${esc(i.code)}">${esc(i.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>الكمية المخططة</span><input id="wo-qty" type="number" min="0.001" step="any" value="1"></label>
+      <label class="field"><span>المشروع (اختياري)</span><select id="wo-prj"><option value="">—</option>
+        ${mfState.projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+    </div>
+    <div class="btn-row"><button class="btn" id="wo-save">${ico.check} إنشاء</button>
+      <button class="btn soft" id="wo-cancel">إلغاء</button></div>`
+    : `<div class="alert err">لا يوجد منتج معرّف كإنتاج تام. اذهب إلى «قوائم المكونات» وعرّف مكونات المنتج أولًا.</div>`}
+  </div>`;
+  if ($('#wo-cancel')) $('#wo-cancel').onclick = () => { $('#mf-new-form').innerHTML = ''; };
+  if ($('#wo-save')) $('#wo-save').onclick = async () => {
+    try {
+      const r = await api('/api/manufacturing/work-orders', {method: 'POST', body: {
+        product_code: $('#wo-prod').value, planned_qty: +$('#wo-qty').value,
+        project_id: $('#wo-prj').value ? +$('#wo-prj').value : null}});
+      toast('تم إنشاء أمر التشغيل ' + r.wo_no);
+      route();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+function mfgActionPanel(w) {
+  const host = $('#mf-action');
+  if (!host) return;
+  if (!w || w.is_closed) {
+    host.innerHTML = w ? `<div class="card pad"><div class="tag">أمر التشغيل ${esc(w.wo_no)} مغلق — تم استلام إنتاجه بالكامل.</div></div>` : '';
+    return;
+  }
+  const remain = Math.max(0, Number(w.planned_qty) - Number(w.produced_qty || 0));
+  host.innerHTML = `<div class="card pad" style="margin-top:10px">
+    <div class="section-title" style="margin-top:0">${esc(w.wo_no)} — ${esc(w.product || w.product_code)}
+      <small>الاعتماد والترحيل يحتاجان مستخدمًا آخر بدور مدير مالي (لا يعتمد المنشئ مستنده)</small></div>
+    <div class="btn-row" style="margin-bottom:8px">
+      <button class="btn sm" data-act="issue">صرف خامات</button>
+      <button class="btn sm" data-act="convert">تحميل أجور</button>
+      <button class="btn sm" data-act="receive">استلام إنتاج</button>
+      <button class="btn sm soft" data-act="close">إغلاق الأمر</button>
+    </div>
+    <div id="mf-act-form"></div></div>`;
+
+  $$('#mf-action [data-act]').forEach(b => b.onclick = async () => {
+    const act = b.dataset.act;
+    if (act === 'close') {
+      if (!confirm('إغلاق أمر التشغيل ' + w.wo_no + '؟')) return;
+      try { await api(`/api/manufacturing/work-orders/${w.id}/close`, {method: 'POST'}); toast('تم إغلاق الأمر'); route(); }
+      catch (e) { toast(e.message, 'err'); }
+      return;
+    }
+    const whOpts = mfState.whs.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+    const f = $('#mf-act-form');
+    if (act === 'issue') {
+      f.innerHTML = `<div class="field-row">
+        <label class="field"><span>الكمية (المتبقي ${fmt(Math.max(0, Number(w.planned_qty) - Number(w.issued_qty || 0)), 0)})</span>
+          <input id="af-qty" type="number" step="any" min="0.001" value="${Math.max(0, Number(w.planned_qty) - Number(w.issued_qty || 0))}"></label>
+        <label class="field"><span>المخزن</span><select id="af-wh">${whOpts}</select></label></div>
+        <button class="btn sm" id="af-go">${ico.check} إنشاء إذن صرف (مسودة)</button>`;
+      f.querySelector('#af-go').onclick = async () => {
+        try {
+          const r = await api(`/api/manufacturing/work-orders/${w.id}/issue`, {method: 'POST',
+            body: {qty: +f.querySelector('#af-qty').value, warehouse_id: +f.querySelector('#af-wh').value}});
+          toast('إذن صرف مسودة #' + r.document_id + ' — اعتمده ورحّله من شاشة المستند');
+          mfgOrders();
+        } catch (e) { toast(e.message, 'err'); }
+      };
+    } else if (act === 'convert') {
+      f.innerHTML = `<div class="field-row">
+        <label class="field"><span>الساعات</span><input id="af-h" type="number" step="any" min="0.01" value="1"></label>
+        <label class="field"><span>معدل الساعة</span><input id="af-r" type="number" step="any" min="0.01" value="100"></label>
+        <label class="field"><span>الإجمالي</span><input id="af-t" readonly value="100"></label></div>
+        <button class="btn sm" id="af-go">${ico.check} تحميل التكلفة (مسودة)</button>`;
+      const upd = () => { f.querySelector('#af-t').value = (f.querySelector('#af-h').value * f.querySelector('#af-r').value).toFixed(2); };
+      f.querySelector('#af-h').oninput = upd; f.querySelector('#af-r').oninput = upd;
+      f.querySelector('#af-go').onclick = async () => {
+        try {
+          const r = await api(`/api/manufacturing/work-orders/${w.id}/convert`, {method: 'POST',
+            body: {hours: +f.querySelector('#af-h').value, rate: +f.querySelector('#af-r').value}});
+          toast('قيد تحميل أجور مسودة #' + r.document_id + ' بقيمة ' + fmt(r.value));
+          mfgOrders();
+        } catch (e) { toast(e.message, 'err'); }
+      };
+    } else {
+      f.innerHTML = `<div class="field-row">
+        <label class="field"><span>كمية سليمة</span><input id="af-good" type="number" step="any" min="0.001" value="${remain || 1}"></label>
+        <label class="field"><span>تالف غير طبيعي</span><input id="af-bad" type="number" step="any" min="0" value="0"></label>
+        <label class="field"><span>المخزن</span><select id="af-wh">${whOpts}</select></label></div>
+        <button class="btn sm" id="af-go">${ico.check} إنشاء استلام إنتاج (مسودة)</button>`;
+      f.querySelector('#af-go').onclick = async () => {
+        try {
+          const r = await api(`/api/manufacturing/work-orders/${w.id}/receive`, {method: 'POST',
+            body: {good_qty: +f.querySelector('#af-good').value, abnormal_qty: +f.querySelector('#af-bad').value,
+                   warehouse_id: +f.querySelector('#af-wh').value}});
+          toast('استلام إنتاج مسودة #' + r.document_id);
+          mfgOrders();
+        } catch (e) { toast(e.message, 'err'); }
+      };
+    }
+  });
+}
+
+/* ---------- قوائم المكونات ---------- */
+async function mfgBoms() {
+  const d = await api('/api/manufacturing/boms');
+  const rows = d.boms || [];
+  $('#mf-body').innerHTML = `
+    <div class="kpis">
+      ${kpi('منتجات لها قائمة مكونات', bdi(rows.length), 'جاهزة لأوامر التشغيل', ico.box)}
+      ${kpi('إجمالي المكونات', bdi(rows.reduce((a, r) => a + Number(r.components || 0), 0)), 'سطور عبر كل القوائم', ico.docs)}
+      ${kpi('متوسط تكلفة الوحدة', bdi(fmt(rows.length ? rows.reduce((a, r) => a + Number(r.unit_cost || 0), 0) / rows.length : 0)), 'بمتوسط تكلفة المخزن', ico.cash)}
+    </div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>المنتج</th><th class="hide-sm">الكود</th><th>مكونات</th><th>تكلفة الوحدة</th><th>النوع</th></tr></thead>
+      <tbody>${rows.map(r => `<tr data-bom="${esc(r.code)}" style="cursor:pointer">
+        <td>${esc(r.name)}</td><td class="hide-sm">${bdi(r.code)}</td>
+        <td class="num">${bdi(fmt(r.components, 0))}</td><td class="num">${bdi(fmt(r.unit_cost))}</td>
+        <td>${r.stock_account === '12305' ? '<span class="chip posted">منتج مصنّع</span>' : '<span class="chip">غير معرّف</span>'}</td>
+      </tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد قوائم مكونات', 'عرّف مكونات أول منتج لتتمكن من إنشاء أمر تشغيل')}
+    <div id="mf-bom-edit"></div>`;
+  $('#mf-new').onclick = () => mfgBomEditor(null, true);
+  $$('#mf-body [data-bom]').forEach(tr => tr.onclick = () => mfgBomEditor(tr.dataset.bom, false));
+}
+
+async function mfgBomEditor(code, isNew) {
+  const host = $('#mf-bom-edit');
+  let prod = null, lines = [];
+  if (!isNew) {
+    const d = await api('/api/manufacturing/boms/' + encodeURIComponent(code));
+    prod = d.product; lines = d.lines || [];
+  }
+  const itemOpts = sel => mfState.items.map(i =>
+    `<option value="${esc(i.code)}" ${sel === i.code ? 'selected' : ''}>${esc(i.name)} (${esc(i.code)})</option>`).join('');
+  host.innerHTML = `<div class="card pad" style="margin-top:10px">
+    <div class="section-title" style="margin-top:0">${isNew ? 'قائمة مكونات جديدة' : 'مكونات: ' + esc(prod.name)}</div>
+    ${isNew ? `<label class="field"><span>المنتج</span><select id="bom-prod">${itemOpts('')}</select></label>` : ''}
+    <div id="bom-lines">${lines.map((l, ix) => `
+      <div class="field-row" data-line="${ix}" style="align-items:end">
+        <label class="field"><span>المكوّن</span><select data-c>${itemOpts(l.component_code)}</select></label>
+        <label class="field" style="max-width:130px"><span>لكل وحدة</span><input data-q type="number" step="any" min="0.0001" value="${l.qty_per_unit}"></label>
+        <button class="btn sm soft" data-del="${ix}">حذف</button>
+      </div>`).join('')}</div>
+    <div class="btn-row" style="margin-top:8px">
+      <button class="btn sm ghost" id="bom-add">${ico.plus} مكوّن</button>
+      <label class="field" style="max-width:220px"><span>النوع</span>
+        <select id="bom-made"><option value="1" ${prod && prod.stock_account === '12305' ? 'selected' : ''}>منتج مصنّع (إنتاج تام)</option>
+        <option value="0" ${prod && prod.stock_account !== '12305' ? 'selected' : ''}>صنف عادي</option></select></label>
+    </div>
+    <div class="btn-row" style="margin-top:8px">
+      <button class="btn" id="bom-save">${ico.check} حفظ</button>
+      ${isNew ? '' : `<button class="btn soft" id="bom-del">حذف القائمة</button>`}
+      <button class="btn soft" id="bom-cancel">إلغاء</button>
+    </div></div>`;
+
+  const addRow = (c = '', q = 1) => {
+    const wrap = host.querySelector('#bom-lines');
+    const div = document.createElement('div');
+    div.className = 'field-row';
+    div.style.alignItems = 'end';
+    div.innerHTML = `<label class="field"><span>المكوّن</span><select data-c>${itemOpts(c)}</select></label>
+      <label class="field" style="max-width:130px"><span>لكل وحدة</span><input data-q type="number" step="any" min="0.0001" value="${q}"></label>
+      <button class="btn sm soft" data-delx>حذف</button>`;
+    div.querySelector('[data-delx]').onclick = () => div.remove();
+    wrap.appendChild(div);
+  };
+  host.querySelector('#bom-add').onclick = () => addRow();
+  host.querySelectorAll('[data-del]').forEach(b => b.onclick = () => b.closest('[data-line]').remove());
+  host.querySelector('#bom-cancel').onclick = () => { host.innerHTML = ''; };
+  if (host.querySelector('#bom-del')) host.querySelector('#bom-del').onclick = async () => {
+    if (!confirm('حذف قائمة مكونات ' + prod.name + '؟')) return;
+    try { await api('/api/manufacturing/boms/' + encodeURIComponent(code), {method: 'DELETE'}); toast('تم الحذف'); mfgBoms(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  host.querySelector('#bom-save').onclick = async () => {
+    const product = isNew ? host.querySelector('#bom-prod').value : code;
+    const lines = Array.from(host.querySelectorAll('#bom-lines .field-row')).map(r => ({
+      component_code: r.querySelector('[data-c]').value, qty_per_unit: +r.querySelector('[data-q]').value}));
+    if (!lines.length) return toast('أضف مكوّنًا واحدًا على الأقل', 'err');
+    try {
+      await api('/api/manufacturing/boms/' + encodeURIComponent(product), {method: 'PUT',
+        body: {lines, make_manufactured: host.querySelector('#bom-made').value === '1'}});
+      toast('تم حفظ القائمة');
+      mfState.items = null;
+      mfgBoms();
+    } catch (e) { toast(e.message, 'err'); }
   };
 }

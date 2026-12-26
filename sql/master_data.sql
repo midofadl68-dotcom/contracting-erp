@@ -916,3 +916,33 @@ BEGIN
 END $$;
 
 COMMIT;
+
+-- ============================================================
+-- التصنيع: استلام الإنتاج التام من أمر التشغيل + صلاحيات جدولي التصنيع
+-- ============================================================
+BEGIN;
+
+-- كمية التالف غير الطبيعي في مستند استلام الإنتاج (تُحمَّل على 61205)
+ALTER TABLE document ADD COLUMN IF NOT EXISTS abnormal_qty numeric(18,3) NOT NULL DEFAULT 0;
+
+-- غلاف حول post_production يقرأ أمر التشغيل والمخزن والتالف من المستند نفسه
+CREATE OR REPLACE FUNCTION post_mfg_receipt(p_doc bigint) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE d document; l document_line;
+BEGIN
+  SELECT * INTO d FROM document WHERE id = p_doc;
+  IF d.id IS NULL THEN RAISE EXCEPTION 'المستند غير موجود'; END IF;
+  SELECT * INTO l FROM document_line WHERE document_id = p_doc ORDER BY id LIMIT 1;
+  IF l.id IS NULL OR l.work_order_id IS NULL OR l.warehouse_id IS NULL
+    THEN RAISE EXCEPTION 'بند الاستلام يجب أن يحمل أمر تشغيل ومخزنًا'; END IF;
+  PERFORM post_production(p_doc, l.work_order_id, l.warehouse_id, l.qty, coalesce(d.abnormal_qty, 0));
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON bom, work_order TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE work_order_id_seq TO erp_api';
+  END IF;
+END $$;
+
+COMMIT;

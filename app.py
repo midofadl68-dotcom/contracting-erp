@@ -199,7 +199,7 @@ def approve(doc_id: int, s=Session):
 # SUP_INV: post_supplier_invoice توجّه فاتورة الشحنة إلى post_ship_cost والمحلية إلى post_local_invoice
 POSTERS = {"IPC": "post_ipc", "FINAL_IPC": "post_ipc", "ISSUE": "post_issue",
            "TASHWIN": "post_tashwin", "TASHWIN_REC": "post_tashwin",
-           "MFG_CONVERT": "post_conversion", "GRN": "post_grn",
+           "MFG_CONVERT": "post_conversion", "MFG_RECEIPT": "post_mfg_receipt", "GRN": "post_grn",
            "SUP_INV": "post_supplier_invoice",
            "JV": "post_jv", "RECEIPT": "post_receipt", "PAYMENT": "post_payment",
            "VARIATION": "post_variation", "PRICE_DIFF": "post_variation"}
@@ -962,10 +962,12 @@ def create_user(body: NewUser, s=Session):
 import finance_extra
 import durability_extra
 import assistant_extra
+import manufacturing_extra
 
 finance_extra.install(app)
 durability_extra.install(app)
 assistant_extra.install(app)
+manufacturing_extra.install(app)
 
 # يجب أن يبقى آخر سطر حتى لا يحجب مسارات الـ API
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))
