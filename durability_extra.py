@@ -96,6 +96,12 @@ def build_dump(db) -> tuple[bytes, int, int]:
         "WHERE i.indisprimary AND c.relnamespace = 'public'::regnamespace").fetchall():
         pks.setdefault(r["tbl"], r["col"])
 
+    identity_cols: dict[str, set[str]] = {}
+    for r in db.execute(
+        "SELECT table_name AS tbl, column_name AS col FROM information_schema.columns "
+        "WHERE table_schema='public' AND is_identity='YES'").fetchall():
+        identity_cols.setdefault(r["tbl"], set()).add(r["col"])
+
     out = io.StringIO()
     out.write("-- ALFAGR ERP — نسخة احتياطية للبيانات\n")
     out.write(f"-- تاريخ الإنشاء: {datetime.now().isoformat(timespec='seconds')}\n")
@@ -126,7 +132,8 @@ def build_dump(db) -> tuple[bytes, int, int]:
         fixes = []
         for row in rows:
             vals = ", ".join("NULL" if c in self_cols else _lit(row.get(c)) for c in cols)
-            out.write(f'INSERT INTO "{t}" ({", ".join(cols)}) VALUES ({vals});\n')
+            override = " OVERRIDING SYSTEM VALUE" if identity_cols.get(t) else ""
+            out.write(f'INSERT INTO "{t}" ({", ".join(cols)}){override} VALUES ({vals});\n')
             if self_cols:
                 pk = pks.get(t) or cols[0]
                 for c in self_cols:
