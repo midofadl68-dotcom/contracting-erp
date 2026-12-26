@@ -1,5 +1,5 @@
 /* ============================================================
-   ALFAGR — نظام المقاولات | واجهة المستخدم
+   ALFAGR — الفجر ميديكال | واجهة المستخدم
    واجهة واحدة (SPA) بدون مكتبات خارجية، RTL، mobile-first.
    ============================================================ */
 'use strict';
@@ -99,7 +99,7 @@ function loginScreen(err = '') {
     <div class="login-wrap">
       <form class="login-card" id="loginform">
         <img class="logo" src="logo.png" alt="ALFAGR Medical">
-        <h2>نظام المقاولات</h2>
+        <h2>الفجر ميديكال</h2>
         <p>ALFAGR Medical — إدارة المشروعات والمستندات والحسابات</p>
         ${err ? `<div class="alert err">${esc(err)}</div>` : ''}
         <label class="field"><span>اسم المستخدم</span>
@@ -152,7 +152,7 @@ function shell(activeKey, toolbar, content) {
       <div class="bar">
         <a class="brand" href="#/">
           <img src="logo.png" alt="ALFAGR">
-          <div><b>نظام المقاولات</b><span>ALFAGR Medical</span></div>
+          <div><b>الفجر ميديكال</b><span>ALFAGR Medical</span></div>
         </a>
         <nav class="links">
           ${NAV.map(n => `<a href="${n.hash}" class="${n.key === activeKey ? 'on' : ''}">${n.icon}${esc(n.label)}</a>`).join('')}
