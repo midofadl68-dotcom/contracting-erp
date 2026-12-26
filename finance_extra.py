@@ -892,7 +892,7 @@ def install(app):
     def cost_codes(project_id: int | None = None, s=Session):
         db, _ = s
         return {"cost_codes": db.execute(
-            "SELECT c.id, c.project_id, p.name AS project_name, c.code, c.name, c.budget "
+            "SELECT c.project_id, p.name AS project_name, c.code, c.name, c.budget "
             "FROM cost_code c JOIN project p ON p.id=c.project_id "
             "WHERE (%s::int IS NULL OR c.project_id=%s::int) ORDER BY c.project_id, c.code",
             [project_id, project_id]).fetchall()}
@@ -904,7 +904,7 @@ def install(app):
             raise HTTPException(403, "إضافة بنود التكلفة للمدير أو المدير المالي")
         row = db.execute("INSERT INTO cost_code(project_id, code, name, budget) VALUES (%s,%s,%s,%s) "
                          "ON CONFLICT (project_id, code) DO UPDATE SET name=EXCLUDED.name, "
-                         "budget=EXCLUDED.budget RETURNING id, project_id, code, name, budget",
+                         "budget=EXCLUDED.budget RETURNING project_id, code, name, budget",
                          [body.project_id, body.code.strip(), body.name.strip(), body.budget]).fetchone()
         return row
 
