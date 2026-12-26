@@ -965,12 +965,14 @@ import durability_extra
 import assistant_extra
 import manufacturing_extra
 import attachments_extra
+import techoffice_extra
 
 finance_extra.install(app)
 durability_extra.install(app)
 assistant_extra.install(app)
 manufacturing_extra.install(app)
 attachments_extra.install(app)
+techoffice_extra.install(app)
 
 # يجب أن يبقى آخر سطر حتى لا يحجب مسارات الـ API
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

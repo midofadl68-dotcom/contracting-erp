@@ -134,6 +134,7 @@ const NAV = [
   {hash: '#/purchasing', key: 'purchasing', label: 'المشتريات', icon: ico.cart},
   {hash: '#/stock', key: 'stock', label: 'المخزون', icon: ico.box},
   {hash: '#/manufacturing', key: 'manufacturing', label: 'التصنيع', icon: ico.box},
+  {hash: '#/tech', key: 'tech', label: 'المكتب الفني', icon: ico.docs},
   {hash: '#/accounts', key: 'accounts', label: 'الحسابات', icon: ico.tree},
   {hash: '#/tax', key: 'tax', label: 'الضرائب', icon: ico.cash},
   {hash: '#/treasury', key: 'treasury', label: 'الخزينة', icon: ico.trend},
@@ -192,6 +193,7 @@ function route() {
     if (a === 'purchasing') return screenPurchasing(b || 'PR');
     if (a === 'stock') return screenStock(b || 'balances');
     if (a === 'manufacturing') return screenManufacturing(b || 'orders');
+    if (a === 'tech') return screenTechOffice(b || 'drawings');
     if (a === 'projects' && b) return screenBoq(b);
     if (a === 'projects') return screenProjects();
     if (a === 'master') return screenMaster(b || 'parties');
@@ -3278,4 +3280,273 @@ async function attachmentsPanel(entityType, entityId, hostSel) {
       attachmentsPanel(entityType, entityId, host);
     } catch (e) { toast(e.message, 'err'); }
   });
+}
+
+/* ============================================================
+   المكتب الفني — سجلات اللوحات والاعتمادات والاستفسارات وحصر الكميات والمراسلات وطلبات المواد والفحص
+   ============================================================ */
+const TECH_TABS = [
+  ['drawings', 'اللوحات'], ['submittals', 'الاعتمادات'], ['rfis', 'الاستفسارات'],
+  ['takeoff', 'حصر الكميات'], ['correspondence', 'المراسلات'],
+  ['material_requests', 'طلبات المواد'], ['inspections', 'طلبات الفحص'], ['variations', 'أوامر تغييرية']
+];
+const TECH_DISC = [['mechanical', 'ميكانيكا'], ['electrical', 'كهرباء'], ['plumbing', 'صحي'], ['architectural', 'معماري']];
+const TECH_DRAW_STATUS = [['prep', 'تحت الإعداد'], ['submitted', 'مقدمة'], ['approved', 'معتمدة'],
+  ['approved_notes', 'معتمدة بملاحظات'], ['rejected', 'مرفوضة'], ['reference', 'مرجعية']];
+const TECH_SUB_STATUS = [['pending', 'معلق'], ['approved', 'معتمد'], ['rejected', 'مرفوض']];
+const TECH_RFI_STATUS = [['open', 'مفتوح'], ['answered', 'تم الرد'], ['closed', 'مغلق']];
+const TECH_MR_STATUS = [['pending', 'معلق'], ['approved', 'معتمد'], ['issued', 'تم الصرف'], ['rejected', 'مرفوض']];
+const TECH_IR_RESULT = [['approved', 'معتمد'], ['notes', 'ملاحظات'], ['rejected', 'مرفوض']];
+const TECH_DIR = [['out', 'صادر'], ['in', 'وارد']];
+const optMap = arr => Object.fromEntries(arr);
+const opts = (arr, sel) => arr.map(([v, l]) => `<option value="${esc(v)}" ${String(sel) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+
+const TECH = {
+  drawings: {label: 'لوحة', fields: [
+    {n: 'drawing_no', l: 'رقم اللوحة', r: 1}, {n: 'title', l: 'الوصف'},
+    {n: 'project_id', l: 'المشروع', t: 'select', r: 1, o: () => (techState.projects || []).map(p => [p.id, p.name])},
+    {n: 'discipline', l: 'التخصص', t: 'select', o: () => TECH_DISC},
+    {n: 'revision', l: 'الإصدار'}, {n: 'status', l: 'الحالة', t: 'select', o: () => TECH_DRAW_STATUS},
+    {n: 'drawing_date', l: 'التاريخ', t: 'date'}],
+    cols: [['drawing_no', 'رقم اللوحة'], ['title', 'الوصف'], ['project_name', 'المشروع'],
+      ['discipline', 'التخصص', optMap(TECH_DISC)], ['revision', 'الإصدار'],
+      ['status', 'الحالة', optMap(TECH_DRAW_STATUS)], ['drawing_date', 'التاريخ', fmtDate]]},
+  submittals: {label: 'اعتماد', fields: [
+    {n: 'title', l: 'المادة / ورقة البيانات', r: 1}, {n: 'spec_ref', l: 'المرجع'},
+    {n: 'project_id', l: 'المشروع', t: 'select', o: () => (techState.projects || []).map(p => [p.id, p.name])},
+    {n: 'submitted_on', l: 'تاريخ التقديم', t: 'date'}, {n: 'approved_on', l: 'تاريخ الاعتماد', t: 'date'},
+    {n: 'status', l: 'الحالة', t: 'select', o: () => TECH_SUB_STATUS}, {n: 'notes', l: 'ملاحظات', t: 'textarea'}],
+    cols: [['title', 'المادة'], ['project_name', 'المشروع'], ['submitted_on', 'التقديم', fmtDate],
+      ['approved_on', 'الاعتماد', fmtDate], ['status', 'الحالة', optMap(TECH_SUB_STATUS)]]},
+  rfis: {label: 'استفسار', fields: [
+    {n: 'rfi_no', l: 'الرقم'}, {n: 'subject', l: 'الموضوع', r: 1},
+    {n: 'project_id', l: 'المشروع', t: 'select', o: () => (techState.projects || []).map(p => [p.id, p.name])},
+    {n: 'to_party', l: 'الجهة المرسل إليها'}, {n: 'sent_on', l: 'تاريخ الإرسال', t: 'date'},
+    {n: 'reply_due', l: 'تاريخ الرد المستهدف', t: 'date'},
+    {n: 'status', l: 'الحالة', t: 'select', o: () => TECH_RFI_STATUS}, {n: 'notes', l: 'ملاحظات', t: 'textarea'}],
+    cols: [['rfi_no', 'الرقم'], ['subject', 'الموضوع'], ['project_name', 'المشروع'], ['to_party', 'الجهة'],
+      ['sent_on', 'الإرسال', fmtDate], ['reply_due', 'الرد المستهدف', fmtDate],
+      ['status', 'الحالة', optMap(TECH_RFI_STATUS)]]},
+  takeoff: {label: 'بند حصر', fields: [
+    {n: 'description', l: 'البند', r: 1},
+    {n: 'project_id', l: 'المشروع', t: 'select', o: () => (techState.projects || []).map(p => [p.id, p.name])},
+    {n: 'qty', l: 'الكمية', t: 'number'}, {n: 'uom', l: 'الوحدة'},
+    {n: 'boq_line_id', l: 'رقم بند المقايسة (اختياري)', t: 'number'}, {n: 'notes', l: 'ملاحظات', t: 'textarea'}],
+    cols: [['description', 'البند'], ['project_name', 'المشروع'], ['qty', 'الكمية', v => fmt(v, 3)],
+      ['uom', 'الوحدة'], ['boq_line_id', 'بند المقايسة'], ['notes', 'ملاحظات']]},
+  correspondence: {label: 'مراسلة', fields: [
+    {n: 'direction', l: 'الاتجاه', t: 'select', r: 1, o: () => TECH_DIR}, {n: 'ref_no', l: 'الرقم'},
+    {n: 'letter_date', l: 'التاريخ', t: 'date'}, {n: 'party', l: 'الجهة'},
+    {n: 'subject', l: 'الموضوع', r: 1},
+    {n: 'project_id', l: 'المشروع', t: 'select', o: () => (techState.projects || []).map(p => [p.id, p.name])},
+    {n: 'notes', l: 'ملاحظات', t: 'textarea'}],
+    cols: [['direction', 'الاتجاه', optMap(TECH_DIR)], ['ref_no', 'الرقم'], ['letter_date', 'التاريخ', fmtDate],
+      ['party', 'الجهة'], ['subject', 'الموضوع'], ['project_name', 'المشروع']]},
+  material_requests: {label: 'طلب مواد', fields: [
+    {n: 'mr_no', l: 'الرقم'},
+    {n: 'project_id', l: 'المشروع', t: 'select', o: () => (techState.projects || []).map(p => [p.id, p.name])},
+    {n: 'requested_on', l: 'تاريخ الطلب', t: 'date'},
+    {n: 'status', l: 'الحالة', t: 'select', o: () => TECH_MR_STATUS}, {n: 'notes', l: 'ملاحظات', t: 'textarea'}],
+    cols: [['mr_no', 'الرقم'], ['project_name', 'المشروع'], ['requested_on', 'التاريخ', fmtDate],
+      ['status', 'الحالة', optMap(TECH_MR_STATUS)]]},
+  inspections: {label: 'طلب فحص', fields: [
+    {n: 'ir_no', l: 'الرقم'},
+    {n: 'project_id', l: 'المشروع', t: 'select', o: () => (techState.projects || []).map(p => [p.id, p.name])},
+    {n: 'activity', l: 'البند / النشاط', r: 1}, {n: 'inspection_date', l: 'التاريخ', t: 'date'},
+    {n: 'party', l: 'الجهة (الاستشاري/المالك)'},
+    {n: 'result', l: 'النتيجة', t: 'select', o: () => TECH_IR_RESULT}, {n: 'notes', l: 'ملاحظات', t: 'textarea'}],
+    cols: [['ir_no', 'الرقم'], ['activity', 'البند'], ['project_name', 'المشروع'],
+      ['inspection_date', 'التاريخ', fmtDate], ['party', 'الجهة'],
+      ['result', 'النتيجة', optMap(TECH_IR_RESULT)]]},
+};
+const techState = {projects: null, items: null, editing: null, form: null};
+
+async function screenTechOffice(kind) {
+  const tab = TECH_TABS.some(t => t[0] === kind) ? kind : 'drawings';
+  shell('tech', `<div class="title">المكتب الفني <small>اللوحات والاعتمادات والاستفسارات والمراسلات</small></div>
+    <div class="btn-row">${TECH_TABS.map(t =>
+      `<a class="btn sm ${t[0] === tab ? '' : 'soft'}" href="#/tech/${t[0]}">${esc(t[1])}</a>`).join('')}</div>`,
+    `<div id="tech-kpis" class="kpis"></div><div id="tech-new"></div>
+     <div id="tech-body"><div class="card pad"><div class="skeleton"></div></div></div>
+     <div id="tech-att"></div>`);
+  try {
+    const [sum, prj] = await Promise.all([api('/api/tech/summary'), api('/projects')]);
+    techState.projects = prj;
+    $('#tech-kpis').innerHTML = `
+      ${kpi('لوحات معتمدة', String(sum.drawings_approved || 0), 'من إجمالي ' + (sum.drawings_all || 0) + ' لوحة', ico.docs, 'ok')}
+      ${kpi('اعتمادات معلقة', String(sum.submittals_pending || 0), 'في انتظار رد الاستشاري', ico.clock, sum.submittals_pending ? 'warn' : '')}
+      ${kpi('استفسارات مفتوحة', String(sum.rfis_open || 0), 'RFI بدون رد', ico.doc, sum.rfis_open ? 'warn' : '')}
+      ${kpi('مراسلات آخر ٣٠ يوم', String(sum.corr_30d || 0), 'صادر ووارد', ico.trend)}`;
+  } catch (e) { $('#tech-body').innerHTML = `<div class="alert err">${esc(e.message)}</div>`; return; }
+  if (tab === 'variations') return techVariations();
+  techRegister(tab);
+}
+
+async function techVariations() {
+  const d = await api('/api/documents');
+  const rows = (d.documents || []).filter(x => ['VARIATION', 'PRICE_DIFF'].includes(x.doc_type));
+  $('#tech-body').innerHTML = `
+    <div class="btn-row" style="margin-bottom:10px">
+      <a class="btn sm" href="#/new/VARIATION">${ico.plus} أمر تغييري</a>
+      <a class="btn sm soft" href="#/contracts/variation">كل أوامر التغيير في قسم المقاولات</a>
+    </div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr><th>الرقم</th><th>المشروع</th><th>التاريخ</th><th>القيمة</th><th>الحالة</th></tr></thead>
+      <tbody>${rows.map(x => `<tr onclick="location.hash='#/documents/${x.id}'" style="cursor:pointer">
+        <td>${bdi(x.doc_no)}</td><td>${esc(x.project || '—')}</td><td>${bdi(fmtDate(x.doc_date))}</td>
+        <td class="num">${bdi(fmt(x.total))}</td><td>${chip(x.status)}</td></tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد أوامر تغييرية', 'أوامر التغيير تُنشأ من قسم المقاولات وتظهر هنا')}`;
+}
+
+async function techRegister(kind) {
+  const cfg = TECH[kind];
+  const d = await api('/api/tech/' + kind);
+  const rows = d.rows || [];
+  const lines = d.lines || [];
+  const cell = (row, c) => {
+    const v = row[c[0]];
+    if (v == null || v === '') return '—';
+    if (c[2] instanceof Function) return esc(c[2](v));
+    if (c[2]) return esc(c[2][v] || v);
+    return esc(v);
+  };
+  $('#tech-body').innerHTML = `
+    <div class="btn-row" style="margin-bottom:10px">
+      <button class="btn sm" id="tech-add">${ico.plus} ${esc(cfg.label)} جديد</button>
+      <span class="tag">اضغط أي سطر لعرض تفاصيله ومرفقاته</span>
+    </div>
+    ${rows.length ? `<div class="card table-wrap"><table class="data docs-table">
+      <thead><tr>${cfg.cols.map(c => `<th>${esc(c[1])}</th>`).join('')}<th>مرفقات</th></tr></thead>
+      <tbody>${rows.map(r => `<tr data-tech="${r.id}" style="cursor:pointer">
+        ${cfg.cols.map(c => `<td>${cell(r, c)}</td>`).join('')}
+        <td>${+r.attachments ? '📎 ' + r.attachments : '—'}</td></tr>`).join('')}</tbody></table></div>`
+      : emptyState('لا توجد سجلات', 'أضف أول ' + cfg.label + ' من الزر أعلاه')}
+    <div id="tech-form"></div>`;
+  $('#tech-add').onclick = () => techForm(kind, null, lines);
+  $$('#tech-body [data-tech]').forEach(tr => tr.onclick = () => {
+    const row = rows.find(r => String(r.id) === tr.dataset.tech);
+    techForm(kind, row, lines);
+  });
+}
+
+function techForm(kind, row, allLines) {
+  const cfg = TECH[kind];
+  const host = $('#tech-form');
+  const val = n => row && row[n] != null ? row[n] : '';
+  host.innerHTML = `<div class="card pad" style="margin-bottom:10px">
+    <div class="section-title" style="margin-top:0">${row ? 'تعديل' : 'إضافة'} — ${esc(cfg.label)}</div>
+    <div class="field-row">${cfg.fields.map(f => {
+      const v = val(f.n);
+      if (f.t === 'select') return `<label class="field"><span>${esc(f.l)}${f.r ? ' *' : ''}</span>
+        <select data-f="${f.n}"><option value="">—</option>${opts(f.o(), v)}</select></label>`;
+      if (f.t === 'textarea') return `<label class="field"><span>${esc(f.l)}</span>
+        <input data-f="${f.n}" value="${esc(v)}"></label>`;
+      return `<label class="field"><span>${esc(f.l)}${f.r ? ' *' : ''}</span>
+        <input data-f="${f.n}" type="${f.t || 'text'}" value="${esc(f.t === 'date' ? fmtDate(v) : v)}"></label>`;
+    }).join('')}</div>
+    ${kind === 'material_requests' ? `<div class="section-title">الأصناف</div>
+      <div id="mr-lines">${(row ? allLines.filter(l => l.mr_id === row.id) : []).map(l => mrLineRow(l)).join('')}</div>
+      <button class="btn sm ghost" id="mr-add-line">${ico.plus} صنف</button>` : ''}
+    <div class="btn-row" style="margin-top:8px">
+      <button class="btn" id="tech-save">${ico.check} حفظ</button>
+      ${row ? `<button class="btn soft" id="tech-del">حذف</button>` : ''}
+      <button class="btn soft" id="tech-cancel">إلغاء</button>
+    </div>
+  </div>`;
+
+  const payload = () => {
+    const out = {};
+    cfg.fields.forEach(f => {
+      const el = host.querySelector(`[data-f="${f.n}"]`);
+      if (el) out[f.n] = el.value === '' ? null : (f.t === 'number' ? +el.value : el.value);
+    });
+    if (kind === 'material_requests') {
+      out.lines = Array.from(host.querySelectorAll('#mr-lines .field-row')).map(r => ({
+        item_code: r.querySelector('[data-item]').value, qty: +r.querySelector('[data-qty]').value}))
+        .filter(l => l.item_code && l.qty);
+    }
+    return out;
+  };
+
+  if (kind === 'material_requests') {
+    const addLine = () => {
+      const box = host.querySelector('#mr-lines');
+      const div = document.createElement('div');
+      div.className = 'field-row';
+      div.style.alignItems = 'end';
+      div.innerHTML = `<label class="field"><span>الصنف</span><select data-item>${(techState.items || []).map(i =>
+        `<option value="${esc(i.code)}">${esc(i.name)}</option>`).join('')}</select></label>
+        <label class="field" style="max-width:120px"><span>الكمية</span><input data-qty type="number" step="any" min="0.001" value="1"></label>
+        <button class="btn sm soft" data-rm>حذف</button>`;
+      div.querySelector('[data-rm]').onclick = () => div.remove();
+      box.appendChild(div);
+    };
+    if (!techState.items) api('/items').then(it => { techState.items = it; });
+    host.querySelector('#mr-add-line').onclick = addLine;
+    host.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => b.closest('.field-row').remove());
+  }
+
+  host.querySelector('#tech-cancel').onclick = () => { host.innerHTML = ''; $('#tech-att').innerHTML = ''; };
+  host.querySelector('#tech-save').onclick = async () => {
+    try {
+      const body = payload();
+      if (row) await api(`/api/tech/${kind}/${row.id}`, {method: 'PUT', body});
+      else await api('/api/tech/' + kind, {method: 'POST', body});
+      toast('تم الحفظ');
+      techRegister(kind);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  if (row) host.querySelector('#tech-del').onclick = async () => {
+    if (!confirm('حذف هذا السجل؟')) return;
+    try { await api(`/api/tech/${kind}/${row.id}`, {method: 'DELETE'}); toast('تم الحذف'); techRegister(kind); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  if (row) {
+    attachmentsPanel('tech_' + kind, row.id, '#tech-att');
+    if (kind === 'drawings') techDrawingActions(row);
+  } else { $('#tech-att').innerHTML = ''; }
+}
+
+function mrLineRow(l) {
+  return `<div class="field-row" style="align-items:end">
+    <label class="field"><span>الصنف</span><input value="${esc(l.item_name || l.item_code || '')}" readonly></label>
+    <label class="field" style="max-width:120px"><span>الكمية</span><input value="${esc(l.qty)}" readonly></label>
+    <button class="btn sm soft" data-rm>حذف</button></div>`;
+}
+
+function techDrawingActions(row) {
+  const host = $('#tech-att');
+  const map = optMap(TECH_DRAW_STATUS);
+  host.insertAdjacentHTML('afterbegin', `<div class="card pad" style="margin-top:10px">
+    <div class="section-title" style="margin-top:0">إرسال للاعتماد — ${esc(row.drawing_no)}
+      <small>${esc(map[row.status] || row.status)}${row.transmittal_no ? ' — إرسالية ' + esc(row.transmittal_no) : ''}</small></div>
+    <div class="field-row">
+      <label class="field"><span>رقم الإرسالية</span><input id="dt-no" value="${esc(row.transmittal_no || '')}"></label>
+      <label class="field"><span>تاريخ الإرسال</span><input id="dt-date" type="date" value="${esc(fmtDate(row.transmittal_date || today()))}"></label>
+      <button class="btn sm" id="dt-send">${ico.post} إرسال</button>
+    </div>
+    <div class="field-row">
+      <label class="field"><span>نتيجة الاعتماد</span><select id="dt-status">${opts(TECH_DRAW_STATUS.filter(s => !['prep','submitted'].includes(s[0])), row.status)}</select></label>
+      <label class="field"><span>تاريخ الاعتماد</span><input id="dt-approve-date" type="date" value="${esc(fmtDate(row.approval_date || today()))}"></label>
+      <label class="field"><span>ملاحظات</span><input id="dt-notes" value="${esc(row.approval_notes || '')}"></label>
+      <button class="btn sm soft" id="dt-save">${ico.check} تسجيل النتيجة</button>
+    </div></div>`);
+  host.querySelector('#dt-send').onclick = async () => {
+    try {
+      await api(`/api/tech/drawings/${row.id}/transmit`, {method: 'POST', body: {
+        transmittal_no: host.querySelector('#dt-no').value,
+        transmittal_date: host.querySelector('#dt-date').value,
+        notes: host.querySelector('#dt-notes').value || null}});
+      toast('تم تسجيل الإرسالية'); techRegister('drawings');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  host.querySelector('#dt-save').onclick = async () => {
+    try {
+      await api(`/api/tech/drawings/${row.id}/result`, {method: 'POST', body: {
+        status: host.querySelector('#dt-status').value,
+        approval_date: host.querySelector('#dt-approve-date').value,
+        notes: host.querySelector('#dt-notes').value || null}});
+      toast('تم تسجيل نتيجة الاعتماد'); techRegister('drawings');
+    } catch (e) { toast(e.message, 'err'); }
+  };
 }

@@ -962,3 +962,78 @@ BEGIN
   END IF;
 END $$;
 COMMIT;
+
+-- ============================================================
+-- المكتب الفني: سجلات اللوحات والاعتمادات والاستفسارات وحصر الكميات والمراسلات وطلبات المواد والفحص
+-- ============================================================
+BEGIN;
+CREATE TABLE IF NOT EXISTS tech_drawing (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  project_id int NOT NULL REFERENCES project,
+  drawing_no text NOT NULL,
+  title text,
+  discipline text CHECK (discipline IN ('mechanical','electrical','plumbing','architectural')),
+  revision text,
+  status text NOT NULL DEFAULT 'prep'
+    CHECK (status IN ('prep','submitted','approved','approved_notes','rejected','reference')),
+  drawing_date date,
+  transmittal_no text, transmittal_date date, approval_date date, approval_notes text,
+  created_by text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tech_submittal (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  project_id int REFERENCES project,
+  title text NOT NULL,
+  spec_ref text,
+  submitted_on date, approved_on date,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+  notes text, created_by text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tech_rfi (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  rfi_no text, project_id int REFERENCES project, subject text NOT NULL, to_party text,
+  sent_on date, reply_due date, reply_on date,
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','answered','closed')),
+  notes text, created_by text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tech_takeoff (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  project_id int REFERENCES project, description text NOT NULL,
+  qty numeric(18,3), uom text, boq_line_id bigint REFERENCES boq_line(id), notes text,
+  created_by text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tech_correspondence (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  project_id int REFERENCES project,
+  direction text NOT NULL CHECK (direction IN ('out','in')),
+  ref_no text, letter_date date, party text, subject text NOT NULL, notes text,
+  created_by text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tech_material_request (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  mr_no text, project_id int REFERENCES project, requested_on date,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','issued','rejected')),
+  notes text, pr_doc_id bigint REFERENCES document(id), issue_doc_id bigint REFERENCES document(id),
+  created_by text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tech_mr_line (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  mr_id bigint NOT NULL REFERENCES tech_material_request ON DELETE CASCADE,
+  item_code text REFERENCES item, qty numeric(18,3) NOT NULL CHECK (qty > 0), notes text
+);
+CREATE TABLE IF NOT EXISTS tech_inspection (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ir_no text, project_id int REFERENCES project, activity text NOT NULL,
+  inspection_date date, party text,
+  result text NOT NULL DEFAULT 'approved' CHECK (result IN ('approved','notes','rejected')),
+  notes text, created_by text, created_at timestamptz NOT NULL DEFAULT now()
+);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_api') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON tech_drawing, tech_submittal, tech_rfi, tech_takeoff, '
+         || 'tech_correspondence, tech_material_request, tech_mr_line, tech_inspection TO erp_api';
+    EXECUTE 'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO erp_api';
+  END IF;
+END $$;
+COMMIT;

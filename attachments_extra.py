@@ -25,6 +25,13 @@ from pydantic import BaseModel
 MAX_FILE_BYTES = 15 * 1024 * 1024      # 15 ميجابايت للملف الواحد
 
 ENTITY_SQL = {
+    "tech_drawings": "SELECT 1 FROM tech_drawing WHERE id=%s",
+    "tech_submittals": "SELECT 1 FROM tech_submittal WHERE id=%s",
+    "tech_rfis": "SELECT 1 FROM tech_rfi WHERE id=%s",
+    "tech_takeoff": "SELECT 1 FROM tech_takeoff WHERE id=%s",
+    "tech_correspondence": "SELECT 1 FROM tech_correspondence WHERE id=%s",
+    "tech_material_requests": "SELECT 1 FROM tech_material_request WHERE id=%s",
+    "tech_inspections": "SELECT 1 FROM tech_inspection WHERE id=%s",
     "document":  "SELECT 1 FROM document WHERE id=%s",
     "contract":  "SELECT 1 FROM project WHERE id=%s",
     "guarantee": "SELECT 1 FROM guarantee WHERE id=%s",
@@ -32,6 +39,9 @@ ENTITY_SQL = {
     "tashwin":   "SELECT 1 FROM site_store_doc WHERE id=%s",
 }
 ENTITY_AR = {
+    "tech_drawings": "اللوحة", "tech_submittals": "الاعتماد", "tech_rfis": "الاستفسار",
+    "tech_takeoff": "بند الحصر", "tech_correspondence": "المراسلة",
+    "tech_material_requests": "طلب المواد", "tech_inspections": "طلب الفحص",
     "document": "المستند", "contract": "العقد", "guarantee": "خطاب الضمان",
     "shipment": "شحنة الاستيراد", "tashwin": "محضر التشوينات",
 }
