@@ -3223,7 +3223,7 @@ async function attachmentsPanel(entityType, entityId, hostSel) {
       ${rows.length ? `<div class="table-wrap"><table class="data docs-table">
         <thead><tr><th>الملف</th><th class="hide-sm">الحجم</th><th class="hide-sm">رفعه</th><th>التاريخ</th><th></th></tr></thead>
         <tbody>${rows.map(f => `<tr>
-          <td>${ico.doc} ${esc(f.filename)}</td>
+          <td><span class="att-ico">${ico.doc}</span> ${esc(f.filename)}</td>
           <td class="hide-sm">${fileSize(f.size_bytes)}</td>
           <td class="hide-sm">${esc(f.uploaded_by || '—')}</td>
           <td>${bdi(dt(f.uploaded_at))}</td>

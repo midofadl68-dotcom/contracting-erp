@@ -202,3 +202,7 @@ table.data td.num{font-variant-numeric:tabular-nums}
 .print-sheet .ps-stamp{margin-top:34px}
 .print-sheet .ps-stamp img{width:120px;opacity:.9}
 .print-sheet .ps-foot{margin-top:22px;border-top:1px solid #0b4f8a;padding-top:6px;font-size:9px;color:#334;text-align:center;line-height:1.7}
+
+/* مرفقات: أيقونة صغيرة داخل الجدول */
+.att-ico { display:inline-block; width:16px; height:16px; vertical-align:-3px; color:var(--muted); }
+.att-ico svg { width:16px; height:16px; }
