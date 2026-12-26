@@ -859,7 +859,6 @@ def install(app):
         if not ids:
             return {"ok": True, "documents": 0,
                     "debit": float(before["d"]), "credit": float(before["c"])}
-        db.execute("SET LOCAL session_replication_role = replica")
         lines = db.execute("DELETE FROM journal_line WHERE entry_id IN "
                            "(SELECT id FROM journal_entry WHERE document_id = ANY(%s))", [ids]).rowcount
         entries = db.execute("DELETE FROM journal_entry WHERE document_id = ANY(%s)", [ids]).rowcount
