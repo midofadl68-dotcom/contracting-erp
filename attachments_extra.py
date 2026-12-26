@@ -17,6 +17,8 @@
   - بعد ترحيل المستند: لا حذف إلا لمدير النظام (حتى لا يتغير مستند مرحّل بصمت).
   - الكيانات غير المستندية (عقد/ضمان/شحنة/تشوينات): الرافع أو المدير المالي أو مدير النظام.
 """
+from urllib.parse import quote
+
 from fastapi import HTTPException, UploadFile, File as FastFile, Response, Form
 from pydantic import BaseModel
 
@@ -116,10 +118,13 @@ def install(app):
         if not row:
             raise HTTPException(404, "المرفق غير موجود")
         disp = "inline" if inline else "attachment"
-        name = (row["filename"] or "file").replace('"', "")
+        name = (row["filename"] or "file").replace('"', "").replace("\n", " ")
+        ascii_name = name.encode("ascii", "ignore").decode().strip() or "file"
+        # أسماء الملفات العربية تحتاج ترميز RFC 5987 وإلا يرفضها السيرفر
+        header = f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
         return Response(content=bytes(row["content"]),
                         media_type=row["mime_type"] or "application/octet-stream",
-                        headers={"Content-Disposition": f'{disp}; filename="{name}"'})
+                        headers={"Content-Disposition": header})
 
     # ===== حذف (بالقاعدة الموضحة أعلى الملف) =====
     @app.delete("/api/attachments/{aid}")
