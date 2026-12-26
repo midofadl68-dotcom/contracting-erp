@@ -52,12 +52,11 @@ def build_dump(db) -> tuple[bytes, int, int]:
     """SQL كامل للبيانات: DELETE ثم INSERT لكل جدول بترتيب يمنع مشاكل المفاتيح."""
     tables = [r["tablename"] for r in db.execute(
         "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename").fetchall()]
+    # رسم المفاتيح الأجنبية من pg_constraint (information_schema لا يُرجع كل الصفوف لحساب التطبيق)
     fks = db.execute(
-        "SELECT tc.table_name AS child, ccu.table_name AS parent "
-        "FROM information_schema.table_constraints tc "
-        "JOIN information_schema.constraint_column_usage ccu "
-        "  ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema "
-        "WHERE tc.constraint_type='FOREIGN KEY' AND tc.table_schema='public'").fetchall()
+        "SELECT c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent "
+        "FROM pg_constraint c WHERE c.contype = 'f' "
+        "  AND c.connamespace = 'public'::regnamespace").fetchall()
     parents = {t: set() for t in tables}
     for f in fks:
         if f["child"] in parents and f["parent"] in parents and f["child"] != f["parent"]:
