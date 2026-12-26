@@ -839,6 +839,75 @@ def install(app):
                 "projects": len(body.projects),
                 "voided": flag}
 
+    # ================= تنظيف ترحيلات المستندات الملغاة =================
+    @app.post("/api/admin/purge-voided-postings")
+    def purge_voided_postings(confirm: str = "", s=Session):
+        """يحذف قيود اليومية وحركات المخزن الخاصة بمستندات موسومة كملغاة (بيانات اختبار).
+
+        المستندات نفسها تبقى في قاعدة البيانات كسجل تدقيق (void_record)، والحذف هنا
+        لترحيلاتها فقط كي لا تظهر في الدفتر والأستاذ وميزان المراجعة والأرصدة.
+        """
+        db, user = s
+        if user["role"] != "admin":
+            raise HTTPException(403, "تنظيف القيود لمدير النظام فقط")
+        if confirm != "purge-voided":
+            raise HTTPException(400, "أرسل confirm=purge-voided للتأكيد")
+        ids = [r["ref_id"] for r in db.execute(
+            "SELECT ref_id FROM void_record WHERE kind='document'").fetchall()]
+        before = db.execute("SELECT coalesce(sum(debit),0) AS d, coalesce(sum(credit),0) AS c "
+                            "FROM journal_line").fetchone()
+        if not ids:
+            return {"ok": True, "documents": 0,
+                    "debit": float(before["d"]), "credit": float(before["c"])}
+        db.execute("SET LOCAL session_replication_role = replica")
+        lines = db.execute("DELETE FROM journal_line WHERE entry_id IN "
+                           "(SELECT id FROM journal_entry WHERE document_id = ANY(%s))", [ids]).rowcount
+        entries = db.execute("DELETE FROM journal_entry WHERE document_id = ANY(%s)", [ids]).rowcount
+        # إعادة بناء أرصدة المخزن من المستندات المرحّلة الباقية فقط (استلام + / صرف -)
+        db.execute("DELETE FROM stock_balance")
+        db.execute("""INSERT INTO stock_balance(item_code, warehouse_id, qty, value)
+                      SELECT l.item_code, l.warehouse_id,
+                             sum(CASE WHEN d.doc_type='GRN' THEN l.qty ELSE -l.qty END) AS q,
+                             sum(CASE WHEN d.doc_type='GRN' THEN l.qty*l.unit_price
+                                      ELSE -(l.qty*l.unit_price) END) AS v
+                      FROM document_line l JOIN document d ON d.id=l.document_id
+                      WHERE d.status='posted' AND d.doc_type IN ('GRN','ISSUE')
+                      GROUP BY 1,2
+                      HAVING sum(CASE WHEN d.doc_type='GRN' THEN l.qty ELSE -l.qty END) > 0""")
+        after = db.execute("SELECT coalesce(sum(debit),0) AS d, coalesce(sum(credit),0) AS c, "
+                           "count(*) AS n FROM journal_line").fetchone()
+        return {"ok": True, "documents": len(ids), "entries_deleted": entries, "lines_deleted": lines,
+                "debit_before": float(before["d"]), "credit_before": float(before["c"]),
+                "debit_after": float(after["d"]), "credit_after": float(after["c"]),
+                "lines_after": int(after["n"])}
+
+    # ================= بنود التكلفة (cost_code) =================
+    class CostCodeIn(BaseModel):
+        project_id: int
+        code: str = Field(min_length=1, max_length=20)
+        name: str = Field(min_length=2, max_length=120)
+        budget: Decimal = Field(default=Decimal(0), ge=0)
+
+    @app.get("/api/cost-codes")
+    def cost_codes(project_id: int | None = None, s=Session):
+        db, _ = s
+        return {"cost_codes": db.execute(
+            "SELECT c.id, c.project_id, p.name AS project_name, c.code, c.name, c.budget "
+            "FROM cost_code c JOIN project p ON p.id=c.project_id "
+            "WHERE (%s::int IS NULL OR c.project_id=%s::int) ORDER BY c.project_id, c.code",
+            [project_id, project_id]).fetchall()}
+
+    @app.post("/api/cost-codes", status_code=201)
+    def add_cost_code(body: CostCodeIn, s=Session):
+        db, user = s
+        if user["role"] not in ("admin", "finance_mgr"):
+            raise HTTPException(403, "إضافة بنود التكلفة للمدير أو المدير المالي")
+        row = db.execute("INSERT INTO cost_code(project_id, code, name, budget) VALUES (%s,%s,%s,%s) "
+                         "ON CONFLICT (project_id, code) DO UPDATE SET name=EXCLUDED.name, "
+                         "budget=EXCLUDED.budget RETURNING id, project_id, code, name, budget",
+                         [body.project_id, body.code.strip(), body.name.strip(), body.budget]).fetchone()
+        return row
+
     # ================= خطابات الضمان =================
     GUARANTEE_KIND = {"bid": "جدية عروض", "advance": "دفعة مقدمة",
                       "performance": "حسن تنفيذ", "final": "ضمان نهائي"}
