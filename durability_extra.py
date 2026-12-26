@@ -82,6 +82,14 @@ def build_dump(db) -> tuple[bytes, int, int]:
     out.write("-- الاستعادة: شغّل bootstrap (لإنشاء الجداول) ثم نفّذ هذا الملف.\n")
     out.write("-- ملاحظة: جدول backup مستثنى، والمرفقات (file_blob) مشمولة بمحتواها.\n")
     out.write("BEGIN;\n")
+    # الحذف بالترتيب العكسي (الأبناء قبل الآباء) حتى لا تصطدم المفاتيح الأجنبية
+    # بقاعدة فيها بيانات أصلية مثل جدول deduction_type المرتبط بشجرة الحسابات.
+    out.write("\n-- حذف البيانات الحالية (الأبناء قبل الآباء)\n")
+    for t in reversed(ordered):
+        if t == "backup":
+            continue
+        out.write(f'DELETE FROM "{t}";\n')
+    out.write("\n-- إعادة الإدخال (الآباء قبل الأبناء)\n")
     row_total = 0
     for t in ordered:
         if t == "backup":       # لا نُخزّن النسخ داخل النسخ (تكبر أضعافاً)
@@ -93,7 +101,7 @@ def build_dump(db) -> tuple[bytes, int, int]:
         if not cols:
             continue
         rows = db.execute(f'SELECT * FROM "{t}"').fetchall()
-        out.write(f'\n-- {t}: {len(rows)} صف\nDELETE FROM "{t}";\n')
+        out.write(f'\n-- {t}: {len(rows)} صف\n')
         for row in rows:
             vals = ", ".join(_lit(row.get(c)) for c in cols)
             out.write(f'INSERT INTO "{t}" ({", ".join(cols)}) VALUES ({vals});\n')
